@@ -1,0 +1,211 @@
+package com.teelee.gridlaunch.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.gridLaunchStore by preferencesDataStore(name = "gridlaunch_settings")
+
+data class PersistedLauncherSettings(
+    val themeMode: String = "DARK",
+    val useMaterialYou: Boolean = true,
+    val columns: Int = 4,
+    val rows: Int = 5,
+    val iconPaddingPx: Int = 10,
+    val subgridEnabled: Boolean = false,
+    val dockVisible: Boolean = true,
+    val dockOpacity: Int = 74,
+    val wallpaperParallax: Boolean = true,
+    val lockLayout: Boolean = false,
+    val showStatusBar: Boolean = true,
+    val forceDarkStatusIcons: Boolean = false,
+    val drawerStyle: String = "vertical",
+    val drawerOpacity: Int = 95,
+    val badgeStyle: String = "numeric",
+    val homeButtonAction: String = "search",
+    val animationSpeed: String = "normal",
+    val lowEndPerformanceMode: Boolean = false,
+    val useRealtimeBlur: Boolean = false,
+    val lockBgStyle: String = "scrim",
+    val lockAccentPreset: String = "auto",
+    val lockKeypadStyle: String = "circle",
+    val lockShowClock: Boolean = true,
+    val lockGreetingText: String = "Private Vault",
+    val lockBiometricLayout: String = "inline",
+    val splitPanelRatio: Int = 50,
+    val topSwipeZonePercent: Int = 25,
+    val fallbackToSystemShade: Boolean = false,
+    val controlPanelTileOrder: String = "",
+    val controlPanelHiddenTiles: String = "",
+    val hiddenPackages: Set<String> = emptySet(),
+    val dockPackages: List<String> = emptyList(),
+    val vaultPinSaltHex: String = "",
+    val vaultPinHashHex: String = ""
+)
+
+class LauncherPreferencesStore(private val context: Context) {
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val MATERIAL_YOU = booleanPreferencesKey("use_material_you")
+        val COLUMNS = intPreferencesKey("grid_columns")
+        val ROWS = intPreferencesKey("grid_rows")
+        val ICON_PADDING = intPreferencesKey("icon_padding_px")
+        val SUBGRID = booleanPreferencesKey("subgrid_enabled")
+        val DOCK_VISIBLE = booleanPreferencesKey("dock_visible")
+        val DOCK_OPACITY = intPreferencesKey("dock_opacity")
+        val PARALLAX = booleanPreferencesKey("wallpaper_parallax")
+        val LOCK_LAYOUT = booleanPreferencesKey("lock_layout")
+        val SHOW_STATUS_BAR = booleanPreferencesKey("show_status_bar")
+        val FORCE_DARK_ICONS = booleanPreferencesKey("force_dark_status_icons")
+        val DRAWER_STYLE = stringPreferencesKey("drawer_style")
+        val DRAWER_OPACITY = intPreferencesKey("drawer_opacity")
+        val BADGE_STYLE = stringPreferencesKey("badge_style")
+        val HOME_ACTION = stringPreferencesKey("home_button_action")
+        val ANIM_SPEED = stringPreferencesKey("animation_speed")
+        val LOW_END_PERF = booleanPreferencesKey("low_end_performance_mode")
+        val REALTIME_BLUR = booleanPreferencesKey("use_realtime_blur")
+        val LOCK_BG_STYLE = stringPreferencesKey("lock_bg_style")
+        val LOCK_ACCENT = stringPreferencesKey("lock_accent_preset")
+        val LOCK_KEYPAD = stringPreferencesKey("lock_keypad_style")
+        val LOCK_SHOW_CLOCK = booleanPreferencesKey("lock_show_clock")
+        val LOCK_GREETING = stringPreferencesKey("lock_greeting_text")
+        val LOCK_BIO_LAYOUT = stringPreferencesKey("lock_biometric_layout")
+        val SPLIT_PANEL_RATIO = intPreferencesKey("split_panel_ratio")
+        val TOP_SWIPE_ZONE_PERCENT = intPreferencesKey("top_swipe_zone_percent")
+        val FALLBACK_SYSTEM_SHADE = booleanPreferencesKey("fallback_system_shade")
+        val CONTROL_TILE_ORDER = stringPreferencesKey("control_panel_tile_order")
+        val CONTROL_TILE_HIDDEN = stringPreferencesKey("control_panel_hidden_tiles")
+        val HIDDEN_PACKAGES = stringSetPreferencesKey("hidden_packages")
+        val DOCK_PACKAGES = stringPreferencesKey("dock_packages")
+        val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt_hex")
+        val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash_hex")
+    }
+
+    val settingsFlow: Flow<PersistedLauncherSettings> = context.gridLaunchStore.data.map { p ->
+        PersistedLauncherSettings(
+            themeMode = p[Keys.THEME_MODE] ?: "DARK",
+            useMaterialYou = p[Keys.MATERIAL_YOU] ?: true,
+            columns = p[Keys.COLUMNS] ?: 4,
+            rows = p[Keys.ROWS] ?: 5,
+            iconPaddingPx = p[Keys.ICON_PADDING] ?: 10,
+            subgridEnabled = p[Keys.SUBGRID] ?: false,
+            dockVisible = p[Keys.DOCK_VISIBLE] ?: true,
+            dockOpacity = p[Keys.DOCK_OPACITY] ?: 74,
+            wallpaperParallax = p[Keys.PARALLAX] ?: true,
+            lockLayout = p[Keys.LOCK_LAYOUT] ?: false,
+            showStatusBar = p[Keys.SHOW_STATUS_BAR] ?: true,
+            forceDarkStatusIcons = p[Keys.FORCE_DARK_ICONS] ?: false,
+            drawerStyle = p[Keys.DRAWER_STYLE] ?: "vertical",
+            drawerOpacity = p[Keys.DRAWER_OPACITY] ?: 95,
+            badgeStyle = p[Keys.BADGE_STYLE] ?: "numeric",
+            homeButtonAction = p[Keys.HOME_ACTION] ?: "search",
+            animationSpeed = p[Keys.ANIM_SPEED] ?: "normal",
+            lowEndPerformanceMode = p[Keys.LOW_END_PERF] ?: false,
+            useRealtimeBlur = p[Keys.REALTIME_BLUR] ?: false,
+            lockBgStyle = p[Keys.LOCK_BG_STYLE] ?: "scrim",
+            lockAccentPreset = p[Keys.LOCK_ACCENT] ?: "auto",
+            lockKeypadStyle = p[Keys.LOCK_KEYPAD] ?: "circle",
+            lockShowClock = p[Keys.LOCK_SHOW_CLOCK] ?: true,
+            lockGreetingText = p[Keys.LOCK_GREETING] ?: "Private Vault",
+            lockBiometricLayout = p[Keys.LOCK_BIO_LAYOUT] ?: "inline",
+            splitPanelRatio = p[Keys.SPLIT_PANEL_RATIO] ?: 50,
+            topSwipeZonePercent = p[Keys.TOP_SWIPE_ZONE_PERCENT] ?: 25,
+            fallbackToSystemShade = p[Keys.FALLBACK_SYSTEM_SHADE] ?: false,
+            controlPanelTileOrder = p[Keys.CONTROL_TILE_ORDER] ?: "",
+            controlPanelHiddenTiles = p[Keys.CONTROL_TILE_HIDDEN] ?: "",
+            hiddenPackages = p[Keys.HIDDEN_PACKAGES] ?: emptySet(),
+            dockPackages = (p[Keys.DOCK_PACKAGES] ?: "")
+                .split(",")
+                .filter { it.isNotBlank() },
+            vaultPinSaltHex = p[Keys.VAULT_PIN_SALT] ?: "",
+            vaultPinHashHex = p[Keys.VAULT_PIN_HASH] ?: ""
+        )
+    }
+
+    suspend fun updateThemeMode(mode: String) {
+        context.gridLaunchStore.edit { it[Keys.THEME_MODE] = mode }
+    }
+
+    suspend fun setMaterialYou(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.MATERIAL_YOU] = enabled }
+    }
+
+    suspend fun setGridDimensions(columns: Int, rows: Int) {
+        context.gridLaunchStore.edit {
+            it[Keys.COLUMNS] = columns.coerceIn(3, 6)
+            it[Keys.ROWS] = rows.coerceIn(4, 7)
+        }
+    }
+
+    suspend fun setLockLayout(locked: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.LOCK_LAYOUT] = locked }
+    }
+
+    suspend fun setLowEndPerformanceMode(enabled: Boolean) {
+        context.gridLaunchStore.edit {
+            it[Keys.LOW_END_PERF] = enabled
+            if (enabled) it[Keys.REALTIME_BLUR] = false
+        }
+    }
+
+    suspend fun setTopSwipeZonePercent(percent: Int) {
+        context.gridLaunchStore.edit { it[Keys.TOP_SWIPE_ZONE_PERCENT] = percent.coerceIn(15, 35) }
+    }
+
+    suspend fun setSplitPanelRatio(ratio: Int) {
+        context.gridLaunchStore.edit { it[Keys.SPLIT_PANEL_RATIO] = ratio.coerceIn(25, 75) }
+    }
+
+    suspend fun setFallbackToSystemShade(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.FALLBACK_SYSTEM_SHADE] = enabled }
+    }
+
+    suspend fun saveControlPanelLayout(orderedIds: List<String>, hiddenIds: List<String>) {
+        context.gridLaunchStore.edit {
+            it[Keys.CONTROL_TILE_ORDER] = orderedIds.joinToString(",")
+            it[Keys.CONTROL_TILE_HIDDEN] = hiddenIds.joinToString(",")
+        }
+    }
+
+    suspend fun toggleHiddenPackage(packageName: String) {
+        context.gridLaunchStore.edit { prefs ->
+            val current = prefs[Keys.HIDDEN_PACKAGES] ?: emptySet()
+            prefs[Keys.HIDDEN_PACKAGES] = if (packageName in current) {
+                current - packageName
+            } else {
+                current + packageName
+            }
+        }
+    }
+
+    suspend fun saveVaultPin(saltHex: String, hashHex: String) {
+        context.gridLaunchStore.edit {
+            it[Keys.VAULT_PIN_SALT] = saltHex
+            it[Keys.VAULT_PIN_HASH] = hashHex
+        }
+    }
+
+    suspend fun updateLockAppearance(
+        bgStyle: String? = null,
+        accentPreset: String? = null,
+        keypadStyle: String? = null,
+        showClock: Boolean? = null,
+        greetingText: String? = null,
+        biometricLayout: String? = null
+    ) {
+        context.gridLaunchStore.edit { prefs ->
+            bgStyle?.let { prefs[Keys.LOCK_BG_STYLE] = it }
+            accentPreset?.let { prefs[Keys.LOCK_ACCENT] = it }
+            keypadStyle?.let { prefs[Keys.LOCK_KEYPAD] = it }
+            showClock?.let { prefs[Keys.LOCK_SHOW_CLOCK] = it }
+            greetingText?.let { prefs[Keys.LOCK_GREETING] = it }
+            biometricLayout?.let { prefs[Keys.LOCK_BIO_LAYOUT] = it }
+        }
+    }
+}

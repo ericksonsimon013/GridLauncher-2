@@ -1,0 +1,6 @@
+{
+  "name": "GridLaunch Phase 1",
+  "description": "An original, zero-login, offline-first Android home screen launcher skeleton and interactive preview by Teelee Interactives with Material You theming, smart app drawer, universal offline search, JSON backup, PIN/biometric lock, and Kotlin MVVM source blueprint.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GridLaunch</string>
+    <string name="lock_service_label">GridLaunch Double-Tap Lock &amp; Screenshot</string>
+    <string name="lock_service_description">Used strictly when you double-tap an empty home screen space to lock your screen or tap Screenshot in the Control Panel. GridLaunch never reads screen content or keystrokes.</string>
+    <string name="notif_service_label">GridLaunch Notification Panel</string>
+</resources>
