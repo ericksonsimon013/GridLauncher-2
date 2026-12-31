@@ -15,8 +15,8 @@ android {
         // Verified target profile: Nokia 2.4 (3 GB RAM, Helio P22, 720x1600 HD+)
         minSdk = 29
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.3.0-lowram"
+        versionCode = 5
+        versionName = "2.4.0"
     }
 
     signingConfigs {

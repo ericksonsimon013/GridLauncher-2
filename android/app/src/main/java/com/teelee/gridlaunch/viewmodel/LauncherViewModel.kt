@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -15,6 +16,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.teelee.gridlaunch.data.AppIndexRepository
 import com.teelee.gridlaunch.data.AppRecord
+import com.teelee.gridlaunch.data.BackupManager
 import com.teelee.gridlaunch.data.DrawerFolder
 import com.teelee.gridlaunch.data.LauncherPreferencesStore
 import com.teelee.gridlaunch.data.PersistedLauncherSettings
@@ -27,6 +29,7 @@ import com.teelee.gridlaunch.os.ControlTileSpec
 import com.teelee.gridlaunch.os.GridLockAccessibilityService
 import com.teelee.gridlaunch.os.GridNotificationListener
 import com.teelee.gridlaunch.os.LauncherPermissionsManager
+import com.teelee.gridlaunch.os.WallpaperCatalog
 import com.teelee.gridlaunch.os.WallpaperSetterManager
 import com.teelee.gridlaunch.os.WallpaperTarget
 import com.teelee.gridlaunch.security.KeystoreLockManager
@@ -40,6 +43,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class ActiveOverlay { NONE, DRAWER, SETTINGS, VAULT, ABOUT, HOME_MENU }
 
@@ -55,6 +60,7 @@ enum class PendingPermissionPrompt {
 data class LauncherUiState(
     val settings: PersistedLauncherSettings = PersistedLauncherSettings(),
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val wallpaperBackdrop: ImageBitmap? = null,
     val isDefaultLauncher: Boolean = false,
     val isIndexingApps: Boolean = true,
     val allApps: List<AppRecord> = emptyList(),
@@ -72,6 +78,7 @@ data class LauncherUiState(
     val activeStackLayer: Int = 0,
     // Precomputed memoized slices so Compose never filters/sorts lists per frame
     val appsByPackage: Map<String, AppRecord> = emptyMap(),
+    val nonHiddenApps: List<AppRecord> = emptyList(),
     val visibleDrawerApps: List<AppRecord> = emptyList(),
     val drawerUserApps: List<AppRecord> = emptyList(),
     val drawerSystemApps: List<AppRecord> = emptyList(),
@@ -95,18 +102,15 @@ private fun LauncherUiState.recomputeAppSlices(): LauncherUiState {
     val byPkg = allApps.associateBy { it.packageName }
     val nonHiddenByPkg = if (hiddenSet.isEmpty()) byPkg else nonHidden.associateBy { it.packageName }
 
-    // Dock apps
     val computedDock = computeDockApps(nonHidden, nonHiddenByPkg, settings.dockPackages)
     val dockSet = computedDock.mapTo(HashSet()) { it.packageName }
 
-    // Home grid apps
-    val computedHome = computeHomeGridApps(nonHidden, nonHiddenByPkg, settings.homePackages, dockSet)
-    val pageTwo = nonHidden.drop(6).take((settings.columns * 2).coerceAtLeast(4))
+    val homeSlotBudget = (settings.columns * (settings.rows - 2).coerceAtLeast(2)).coerceIn(6, 16)
+    val computedHome = computeHomeGridApps(nonHidden, nonHiddenByPkg, settings.homePackages, dockSet, homeSlotBudget)
+    val pageTwo = nonHidden.drop(homeSlotBudget).take((settings.columns * 2).coerceAtLeast(4))
 
-    // Folders
     val computedFolders = computeEffectiveFolders(nonHidden, settings)
 
-    // Drawer slice + A-Z fast index
     val query = drawerSearchQuery.trim()
     val filteredDrawer = if (query.isEmpty()) {
         nonHidden
@@ -132,6 +136,7 @@ private fun LauncherUiState.recomputeAppSlices(): LauncherUiState {
 
     return copy(
         appsByPackage = byPkg,
+        nonHiddenApps = nonHidden,
         visibleDrawerApps = sortedDrawer,
         drawerUserApps = userApps,
         drawerSystemApps = sysApps,
@@ -202,16 +207,18 @@ private fun computeHomeGridApps(
     available: List<AppRecord>,
     byPkg: Map<String, AppRecord>,
     savedHomePackages: List<String>,
-    dockSet: Set<String>
+    dockSet: Set<String>,
+    maxCount: Int
 ): List<AppRecord> {
     if (available.isEmpty()) return emptyList()
     if (savedHomePackages.isNotEmpty()) {
         return savedHomePackages.mapNotNull { byPkg[it] }
     }
     val keywords = listOf("photos", "gallery", "keep", "notes", "calendar", "files", "clock", "calculator", "play store", "gmail")
-    val picked = ArrayList<AppRecord>(6)
+    val picked = ArrayList<AppRecord>(maxCount)
+    val defaultTarget = maxCount.coerceAtMost(8)
     keywords.forEach { kw ->
-        if (picked.size < 6) {
+        if (picked.size < defaultTarget) {
             val match = available.firstOrNull { app ->
                 app.packageName !in dockSet &&
                     app !in picked &&
@@ -221,7 +228,7 @@ private fun computeHomeGridApps(
         }
     }
     available.forEach { app ->
-        if (picked.size < 6 && app.packageName !in dockSet && app !in picked) picked += app
+        if (picked.size < defaultTarget && app.packageName !in dockSet && app !in picked) picked += app
     }
     return picked
 }
@@ -265,6 +272,8 @@ class LauncherViewModel(
 
     private var lastIndexedUptimeMs: Long = 0L
     private var prewarmJob: Job? = null
+    private var lastDecodedPresetKey: String? = null
+    private var wallpaperDecodeJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -275,6 +284,7 @@ class LauncherViewModel(
                         themeMode = ThemeMode.fromString(prefs.themeMode)
                     ).recomputeAppSlices().recomputeControlTiles()
                 }
+                refreshBuiltInBackdrop(prefs.wallpaperPresetId, prefs.lowEndPerformanceMode)
             }
         }
         viewModelScope.launch {
@@ -291,6 +301,24 @@ class LauncherViewModel(
         syncSystemStates()
     }
 
+    private fun refreshBuiltInBackdrop(presetId: String, lowEndMode: Boolean) {
+        val cacheKey = "$presetId|$lowEndMode"
+        if (cacheKey == lastDecodedPresetKey) return
+        lastDecodedPresetKey = cacheKey
+        wallpaperDecodeJob?.cancel()
+
+        val preset = WallpaperCatalog.find(presetId)
+        val resId = preset.drawableResId
+        if (resId == null) {
+            _uiState.update { it.copy(wallpaperBackdrop = null) }
+            return
+        }
+        wallpaperDecodeJob = viewModelScope.launch {
+            val bmp = wallpaperSetterManager.decodeBuiltInBackdrop(resId, lowEndMode)
+            _uiState.update { it.copy(wallpaperBackdrop = bmp) }
+        }
+    }
+
     fun refreshInstalledAppsAsync(force: Boolean = false) {
         val now = SystemClock.uptimeMillis()
         if (!force && lastIndexedUptimeMs > 0L && (now - lastIndexedUptimeMs) < 60_000L) {
@@ -304,7 +332,8 @@ class LauncherViewModel(
             }
             prewarmJob?.cancel()
             prewarmJob = viewModelScope.launch {
-                appIndexRepository.prewarmIcons(apps, limit = 56)
+                val warmLimit = if (_uiState.value.settings.lowEndPerformanceMode) 48 else 96
+                appIndexRepository.prewarmIcons(apps, limit = warmLimit)
             }
         }
     }
@@ -349,6 +378,11 @@ class LauncherViewModel(
         }
     }
 
+    fun openVaultByGesture() {
+        if (_uiState.value.settings.vaultGestureMode == "off") return
+        setOverlay(ActiveOverlay.VAULT)
+    }
+
     fun setActivePanel(target: SplitPanelTarget) {
         if (target == SplitPanelTarget.SYSTEM_SHADE) {
             if (!controlPanelManager.openNativeSystemShade()) {
@@ -372,7 +406,7 @@ class LauncherViewModel(
     }
 
     fun flipStackLayer() {
-        _uiState.update { it.copy(activeStackLayer = (it.activeStackLayer + 1) % 2) }
+        _uiState.update { it.copy(activeStackLayer = (it.activeStackLayer + 1) % 3) }
     }
 
     fun toggleStackedWidget() {
@@ -649,8 +683,30 @@ class LauncherViewModel(
         viewModelScope.launch { preferencesStore.setMaterialYou(enabled) }
     }
 
-    fun setLowEndPerformanceMode(enabled: Boolean) {
-        viewModelScope.launch { preferencesStore.setLowEndPerformanceMode(enabled) }
+    fun setPerformanceProfile(lowEnd: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setPerformanceProfile(lowEnd)
+            showToast(
+                if (lowEnd) "Low-End profile active (optimized for Nokia 2.4 / 3 GB RAM)"
+                else "High-End profile active (full animations & glass effects)"
+            )
+        }
+    }
+
+    fun setRealtimeBlur(enabled: Boolean) {
+        viewModelScope.launch { preferencesStore.setRealtimeBlur(enabled) }
+    }
+
+    fun setIconAppearance(shape: String? = null, sizeDp: Int? = null, showLabels: Boolean? = null) {
+        viewModelScope.launch { preferencesStore.setIconAppearance(shape, sizeDp, showLabels) }
+    }
+
+    fun setDockVisible(visible: Boolean) {
+        viewModelScope.launch { preferencesStore.setDockVisible(visible) }
+    }
+
+    fun setVaultGestureMode(mode: String) {
+        viewModelScope.launch { preferencesStore.setVaultGestureMode(mode) }
     }
 
     fun setTopSwipeZonePercent(percent: Int) {
@@ -673,15 +729,73 @@ class LauncherViewModel(
         viewModelScope.launch { preferencesStore.setLockLayout(locked) }
     }
 
+    fun setPackageHidden(packageName: String, hidden: Boolean) {
+        viewModelScope.launch { preferencesStore.setPackageHidden(packageName, hidden) }
+    }
+
     fun toggleHiddenApp(packageName: String) {
         viewModelScope.launch { preferencesStore.toggleHiddenPackage(packageName) }
+    }
+
+    fun selectBuiltInWallpaper(presetId: String, applyToSystemTarget: WallpaperTarget? = null) {
+        viewModelScope.launch {
+            preferencesStore.setWallpaperPresetId(presetId)
+            val preset = WallpaperCatalog.find(presetId)
+            if (applyToSystemTarget != null && preset.drawableResId != null) {
+                wallpaperSetterManager.applyBuiltInToSystem(preset.drawableResId, applyToSystemTarget)
+                    .onSuccess { showToast("${preset.title} applied (${applyToSystemTarget.name.lowercase()})") }
+                    .onFailure { showToast("Wallpaper preview updated") }
+            } else {
+                showToast("Wallpaper set to ${preset.title}")
+            }
+        }
     }
 
     fun applyWallpaper(uri: Uri, target: WallpaperTarget) {
         viewModelScope.launch {
             wallpaperSetterManager.applyFromUri(uri, target)
-                .onSuccess { showToast("Wallpaper applied (${target.name.lowercase()})") }
+                .onSuccess {
+                    preferencesStore.setWallpaperPresetId("system")
+                    showToast("Custom wallpaper applied (${target.name.lowercase()})")
+                }
                 .onFailure { showToast("Could not set wallpaper") }
+        }
+    }
+
+    fun exportBackupJson(): String {
+        val s = _uiState.value.settings
+        val config = JSONObject().apply {
+            put("themeMode", s.themeMode)
+            put("useMaterialYou", s.useMaterialYou)
+            put("wallpaperPresetId", s.wallpaperPresetId)
+            put("columns", s.columns)
+            put("rows", s.rows)
+            put("iconShape", s.iconShape)
+            put("iconSizeDp", s.iconSizeDp)
+            put("showAppLabels", s.showAppLabels)
+            put("dockVisible", s.dockVisible)
+            put("lowEndPerformanceMode", s.lowEndPerformanceMode)
+            put("vaultGestureMode", s.vaultGestureMode)
+            put("homePackages", s.homePackages.joinToString(","))
+            put("dockPackages", s.dockPackages.joinToString(","))
+            put("hiddenPackages", JSONArray(s.hiddenPackages.toList()))
+            put("foldersJson", preferencesStore.encodeFoldersJson(s.folders))
+        }
+        return BackupManager.buildHeader(config)
+    }
+
+    fun importBackupJson(raw: String) {
+        viewModelScope.launch {
+            val result = runCatching {
+                val root = JSONObject(raw)
+                val config = root.optJSONObject("config") ?: root
+                preferencesStore.restoreFromBackupJson(config)
+            }
+            if (result.isSuccess) {
+                showToast("Backup restored cleanly")
+            } else {
+                showToast("Invalid GridLaunch backup JSON")
+            }
         }
     }
 
@@ -698,13 +812,17 @@ class LauncherViewModel(
         _uiState.update { it.copy(isVaultUnlocked = true) }
     }
 
-    fun updateVaultPin(newPin: String) {
-        if (newPin.length < 4) return
+    fun updateVaultPin(newPin: String, confirmPin: String): Boolean {
+        if (newPin.length != 4 || newPin != confirmPin) {
+            showToast("PINs must be 4 matching digits")
+            return false
+        }
         val (saltHex, hashHex) = KeystoreLockManager.hashPinToHex(newPin)
         viewModelScope.launch {
             preferencesStore.saveVaultPin(saltHex, hashHex)
             showToast("Vault PIN updated")
         }
+        return true
     }
 
     fun updateLockAppearance(

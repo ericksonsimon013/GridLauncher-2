@@ -1,22 +1,32 @@
 package com.teelee.gridlaunch.ui
 
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -35,9 +45,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.teelee.gridlaunch.os.LauncherPermissionsManager
+import com.teelee.gridlaunch.os.WallpaperCatalog
 import com.teelee.gridlaunch.os.WallpaperTarget
 import com.teelee.gridlaunch.theme.LocalGridLaunchTokens
 import com.teelee.gridlaunch.theme.ThemeMode
@@ -55,13 +70,48 @@ fun LauncherSettingsScreen(
     val tokens = LocalGridLaunchTokens.current
     val context = LocalContext.current
     val settings = state.settings
+
     var newPinInput by remember { mutableStateOf("") }
+    var confirmPinInput by remember { mutableStateOf("") }
+    val pinMismatch = confirmPinInput.isNotEmpty() && newPinInput != confirmPinInput
+    val canSavePin = newPinInput.length == 4 && newPinInput == confirmPinInput
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(viewModel.exportBackupJson().toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                viewModel.showToast("Backup JSON exported")
+            }.onFailure {
+                viewModel.showToast("Could not export backup")
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.onSuccess { text ->
+                if (!text.isNullOrBlank()) viewModel.importBackupJson(text)
+            }.onFailure {
+                viewModel.showToast("Could not read backup file")
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(tokens.scrimColor)
             .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -73,8 +123,47 @@ fun LauncherSettingsScreen(
             Text("Launcher Settings", style = MaterialTheme.typography.titleLarge, color = tokens.onScrimColor)
         }
 
-        // Section 1: Appearance & Low-RAM Performance
-        SettingsCard(title = "Theme & Low-RAM Performance") {
+        // Section 1: Device Performance Profile (Low-End vs High-End)
+        SettingsCard(title = "Device Performance Profile") {
+            Text(
+                "Tune GridLaunch for your phone's CPU & RAM:",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.secondaryTextColor
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                PerformanceProfileOption(
+                    title = "Low-End Device",
+                    subtitle = "Nokia 2.4 / 3 GB RAM · Zero blur, fast jumps",
+                    icon = Icons.Rounded.Bolt,
+                    selected = settings.lowEndPerformanceMode,
+                    onClick = { viewModel.setPerformanceProfile(lowEnd = true) },
+                    modifier = Modifier.weight(1f)
+                )
+                PerformanceProfileOption(
+                    title = "High-End Device",
+                    subtitle = "Full glass effects, smooth spring motion",
+                    icon = Icons.Rounded.Speed,
+                    selected = !settings.lowEndPerformanceMode,
+                    onClick = { viewModel.setPerformanceProfile(lowEnd = false) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                SettingsToggleRow(
+                    title = "Realtime Blur / Glass Effects",
+                    subtitle = "Android 12+ translucent surfaces (recommended for High-End only)",
+                    checked = settings.useRealtimeBlur,
+                    onCheckedChange = { viewModel.setRealtimeBlur(it) }
+                )
+            }
+        }
+
+        // Section 2: Appearance, Icons & Layout Grid
+        SettingsCard(title = "Theme, Icons & Layout") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeMode.entries.forEach { mode ->
                     FilterChip(
@@ -92,19 +181,42 @@ fun LauncherSettingsScreen(
                     checked = settings.useMaterialYou,
                     onCheckedChange = { viewModel.setMaterialYou(it) }
                 )
-            } else {
-                Text(
-                    "Android 10/11 fallback palette active (Material You requires Android 12+).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = tokens.secondaryTextColor
-                )
+            }
+
+            Text("Icon Shape", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("rounded" to "Rounded", "circle" to "Circle", "squircle" to "Squircle").forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.iconShape == id,
+                        onClick = { viewModel.setIconAppearance(shape = id) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Text("Icon Size", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(42 to "Compact", 48 to "Balanced", 54 to "Large").forEach { (dpVal, label) ->
+                    FilterChip(
+                        selected = settings.iconSizeDp == dpVal,
+                        onClick = { viewModel.setIconAppearance(sizeDp = dpVal) },
+                        label = { Text(label) }
+                    )
+                }
             }
 
             SettingsToggleRow(
-                title = "Low-End / Performance Mode",
-                subtitle = "Disable heavy shadows and transitions for Helio P22 / 3 GB RAM",
-                checked = settings.lowEndPerformanceMode,
-                onCheckedChange = { viewModel.setLowEndPerformanceMode(it) }
+                title = "Show App Labels",
+                subtitle = "Display app names underneath icons",
+                checked = settings.showAppLabels,
+                onCheckedChange = { viewModel.setIconAppearance(showLabels = it) }
+            )
+
+            SettingsToggleRow(
+                title = "Show Bottom Dock",
+                subtitle = "Display 4-slot smart dock above gesture bar",
+                checked = settings.dockVisible,
+                onCheckedChange = { viewModel.setDockVisible(it) }
             )
 
             SettingsToggleRow(
@@ -125,10 +237,128 @@ fun LauncherSettingsScreen(
                     OutlinedButton(onClick = { viewModel.setGridDimensions(settings.columns + 1, settings.rows) }) { Text("+") }
                 }
             }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Grid Rows: ${settings.rows}", style = MaterialTheme.typography.bodyMedium, color = tokens.onScrimColor)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { viewModel.setGridDimensions(settings.columns, settings.rows - 1) }) { Text("-") }
+                    OutlinedButton(onClick = { viewModel.setGridDimensions(settings.columns, settings.rows + 1) }) { Text("+") }
+                }
+            }
         }
 
-        // Section 2: Gestures & Split Pull-Down Panels
-        SettingsCard(title = "Gestures & Shortcuts") {
+        // Section 3: Built-in Wallpapers & Gallery Setter
+        SettingsCard(title = "Wallpapers & Lock Screen") {
+            Text(
+                "Choose a built-in GridLaunch wallpaper or use your phone's system wallpaper:",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.secondaryTextColor
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                WallpaperCatalog.PRESETS.forEach { preset ->
+                    val selected = settings.wallpaperPresetId == preset.id
+                    val shape = RoundedCornerShape(14.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(shape)
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                else tokens.drawerBackgroundColor,
+                                shape
+                            )
+                            .border(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else tokens.borderColor,
+                                shape
+                            )
+                            .clickable { viewModel.selectBuiltInWallpaper(preset.id) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(preset.swatchColor)
+                        )
+                        Text(
+                            preset.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.onScrimColor
+                        )
+                    }
+                }
+            }
+
+            if (WallpaperCatalog.find(settings.wallpaperPresetId).drawableResId != null) {
+                OutlinedButton(
+                    onClick = { viewModel.selectBuiltInWallpaper(settings.wallpaperPresetId, WallpaperTarget.BOTH) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Set Current Wallpaper on Phone Home & Lock Screen")
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { onPickWallpaper(WallpaperTarget.HOME) }, modifier = Modifier.weight(1f)) {
+                    Text("Pick Home")
+                }
+                OutlinedButton(onClick = { onPickWallpaper(WallpaperTarget.LOCK) }, modifier = Modifier.weight(1f)) {
+                    Text("Pick Lock")
+                }
+                Button(onClick = { onPickWallpaper(WallpaperTarget.BOTH) }, modifier = Modifier.weight(1f)) {
+                    Text("Pick Both")
+                }
+            }
+
+            OutlinedButton(
+                onClick = { LauncherPermissionsManager.openSystemLockScreenSettings(context) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Android System Lock Screen Settings")
+            }
+        }
+
+        // Section 4: Gestures & Hide-Apps Vault Gesture
+        SettingsCard(title = "Gestures & Split Pull-Down Panels") {
+            Text(
+                "Hide Apps / Open Vault Gesture",
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.onScrimColor
+            )
+            Text(
+                "Perform this 2-finger gesture on Home blank space to open Hidden Apps Vault:",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.secondaryTextColor
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "pinch_or_two_finger" to "Pinch Out + 2-Finger Up",
+                    "pinch_out" to "Pinch Out Only",
+                    "two_finger_up" to "2-Finger Swipe Up",
+                    "off" to "Off"
+                ).forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.vaultGestureMode == id,
+                        onClick = { viewModel.setVaultGestureMode(id) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
             Text(
                 "Top Swipe Zone Height: ${settings.topSwipeZonePercent}%",
                 style = MaterialTheme.typography.bodyMedium,
@@ -174,35 +404,8 @@ fun LauncherSettingsScreen(
             }
         }
 
-        // Section 3: Wallpaper & Lock-Screen Customization
-        SettingsCard(title = "Wallpaper & Lock Screen") {
-            Text(
-                "Choose a wallpaper image and target (uses standard WallpaperManager flags):",
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.secondaryTextColor
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(onClick = { onPickWallpaper(WallpaperTarget.HOME) }, modifier = Modifier.weight(1f)) {
-                    Text("Home")
-                }
-                OutlinedButton(onClick = { onPickWallpaper(WallpaperTarget.LOCK) }, modifier = Modifier.weight(1f)) {
-                    Text("Lock")
-                }
-                Button(onClick = { onPickWallpaper(WallpaperTarget.BOTH) }, modifier = Modifier.weight(1f)) {
-                    Text("Both")
-                }
-            }
-
-            OutlinedButton(
-                onClick = { LauncherPermissionsManager.openSystemLockScreenSettings(context) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Android System Lock Screen Settings")
-            }
-        }
-
-        // Section 4: Custom Internal Vault PIN Styling
-        SettingsCard(title = "Hidden Apps Vault & PIN Style") {
+        // Section 5: Hidden Apps Vault & Confirmed PIN Update
+        SettingsCard(title = "Hidden Apps Vault & PIN") {
             Button(
                 onClick = { viewModel.setOverlay(ActiveOverlay.VAULT) },
                 modifier = Modifier.fillMaxWidth()
@@ -230,7 +433,10 @@ fun LauncherSettingsScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 listOf("auto" to "Auto", "emerald" to "Emerald", "amber" to "Amber", "crimson" to "Crimson").forEach { (id, label) ->
                     FilterChip(
                         selected = settings.lockAccentPreset == id,
@@ -247,31 +453,68 @@ fun LauncherSettingsScreen(
                 onCheckedChange = { viewModel.updateLockAppearance(showClock = it) }
             )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            OutlinedTextField(
+                value = newPinInput,
+                onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) newPinInput = it },
+                label = { Text("New 4-digit PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = confirmPinInput,
+                onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) confirmPinInput = it },
+                label = { Text("Confirm 4-digit PIN") },
+                visualTransformation = PasswordVisualTransformation(),
+                isError = pinMismatch,
+                supportingText = when {
+                    pinMismatch -> { { Text("PINs do not match") } }
+                    canSavePin -> { { Text("PINs match") } }
+                    else -> null
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Button(
+                onClick = {
+                    if (viewModel.updateVaultPin(newPinInput, confirmPinInput)) {
+                        newPinInput = ""
+                        confirmPinInput = ""
+                    }
+                },
+                enabled = canSavePin,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = newPinInput,
-                    onValueChange = { if (it.length <= 4 && it.all(Char::isDigit)) newPinInput = it },
-                    label = { Text("New 4-digit PIN") },
-                    singleLine = true,
+                Text("Save Vault PIN")
+            }
+        }
+
+        // Section 6: Local Backup & Restore JSON
+        SettingsCard(title = "Backup & Restore Layout") {
+            Text(
+                "Export or restore your GridLaunch theme, wallpaper, grid layout, folders, and hidden vault list locally:",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.secondaryTextColor
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { exportBackupLauncher.launch("gridlaunch-backup.json") },
                     modifier = Modifier.weight(1f)
-                )
-                Button(
-                    onClick = {
-                        viewModel.updateVaultPin(newPinInput)
-                        newPinInput = ""
-                    },
-                    enabled = newPinInput.length == 4
                 ) {
-                    Text("Save")
+                    Text("Export JSON")
+                }
+                Button(
+                    onClick = { importBackupLauncher.launch(arrayOf("application/json", "text/*")) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Restore JSON")
                 }
             }
         }
 
-        // Section 5: System Integration & About
+        // Section 7: System Integration & About
         SettingsCard(title = "System Permissions & About") {
             OutlinedButton(
                 onClick = { LauncherPermissionsManager.openDefaultHomeSettings(context) },
@@ -300,6 +543,50 @@ fun LauncherSettingsScreen(
         }
 
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PerformanceProfileOption(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalGridLaunchTokens.current
+    val shape = RoundedCornerShape(16.dp)
+    val bg = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else tokens.drawerBackgroundColor
+    val border = if (selected) MaterialTheme.colorScheme.primary else tokens.borderColor
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(bg, shape)
+            .border(1.5.dp, border, shape)
+            .clickable(onClick = onClick)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Icon(
+            icon,
+            contentDescription = title,
+            tint = if (selected) MaterialTheme.colorScheme.primary else tokens.secondaryTextColor,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = tokens.onScrimColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.secondaryTextColor
+        )
     }
 }
 

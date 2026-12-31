@@ -23,9 +23,13 @@ data class DrawerFolder(
 data class PersistedLauncherSettings(
     val themeMode: String = "DARK",
     val useMaterialYou: Boolean = true,
+    val wallpaperPresetId: String = "horizon_dune",
     val columns: Int = 4,
     val rows: Int = 5,
     val iconPaddingPx: Int = 10,
+    val iconShape: String = "rounded",
+    val iconSizeDp: Int = 48,
+    val showAppLabels: Boolean = true,
     val subgridEnabled: Boolean = false,
     val dockVisible: Boolean = true,
     val dockOpacity: Int = 78,
@@ -40,9 +44,10 @@ data class PersistedLauncherSettings(
     val showStackedWidget: Boolean = true,
     val badgeStyle: String = "numeric",
     val homeButtonAction: String = "search",
-    val animationSpeed: String = "normal",
-    val lowEndPerformanceMode: Boolean = false,
+    val animationSpeed: String = "fast",
+    val lowEndPerformanceMode: Boolean = true,
     val useRealtimeBlur: Boolean = false,
+    val vaultGestureMode: String = "pinch_or_two_finger",
     val lockBgStyle: String = "scrim",
     val lockAccentPreset: String = "auto",
     val lockKeypadStyle: String = "circle",
@@ -67,9 +72,13 @@ class LauncherPreferencesStore(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val MATERIAL_YOU = booleanPreferencesKey("use_material_you")
+        val WALLPAPER_PRESET_ID = stringPreferencesKey("wallpaper_preset_id")
         val COLUMNS = intPreferencesKey("grid_columns")
         val ROWS = intPreferencesKey("grid_rows")
         val ICON_PADDING = intPreferencesKey("icon_padding_px")
+        val ICON_SHAPE = stringPreferencesKey("icon_shape")
+        val ICON_SIZE_DP = intPreferencesKey("icon_size_dp")
+        val SHOW_APP_LABELS = booleanPreferencesKey("show_app_labels")
         val SUBGRID = booleanPreferencesKey("subgrid_enabled")
         val DOCK_VISIBLE = booleanPreferencesKey("dock_visible")
         val DOCK_OPACITY = intPreferencesKey("dock_opacity")
@@ -87,6 +96,7 @@ class LauncherPreferencesStore(private val context: Context) {
         val ANIM_SPEED = stringPreferencesKey("animation_speed")
         val LOW_END_PERF = booleanPreferencesKey("low_end_performance_mode")
         val REALTIME_BLUR = booleanPreferencesKey("use_realtime_blur")
+        val VAULT_GESTURE_MODE = stringPreferencesKey("vault_gesture_mode")
         val LOCK_BG_STYLE = stringPreferencesKey("lock_bg_style")
         val LOCK_ACCENT = stringPreferencesKey("lock_accent_preset")
         val LOCK_KEYPAD = stringPreferencesKey("lock_keypad_style")
@@ -111,9 +121,13 @@ class LauncherPreferencesStore(private val context: Context) {
         PersistedLauncherSettings(
             themeMode = p[Keys.THEME_MODE] ?: "DARK",
             useMaterialYou = p[Keys.MATERIAL_YOU] ?: true,
+            wallpaperPresetId = p[Keys.WALLPAPER_PRESET_ID] ?: "horizon_dune",
             columns = p[Keys.COLUMNS] ?: 4,
             rows = p[Keys.ROWS] ?: 5,
             iconPaddingPx = p[Keys.ICON_PADDING] ?: 10,
+            iconShape = p[Keys.ICON_SHAPE] ?: "rounded",
+            iconSizeDp = p[Keys.ICON_SIZE_DP] ?: 48,
+            showAppLabels = p[Keys.SHOW_APP_LABELS] ?: true,
             subgridEnabled = p[Keys.SUBGRID] ?: false,
             dockVisible = p[Keys.DOCK_VISIBLE] ?: true,
             dockOpacity = p[Keys.DOCK_OPACITY] ?: 78,
@@ -128,9 +142,10 @@ class LauncherPreferencesStore(private val context: Context) {
             showStackedWidget = p[Keys.SHOW_STACKED_WIDGET] ?: true,
             badgeStyle = p[Keys.BADGE_STYLE] ?: "numeric",
             homeButtonAction = p[Keys.HOME_ACTION] ?: "search",
-            animationSpeed = p[Keys.ANIM_SPEED] ?: "normal",
-            lowEndPerformanceMode = p[Keys.LOW_END_PERF] ?: false,
+            animationSpeed = p[Keys.ANIM_SPEED] ?: "fast",
+            lowEndPerformanceMode = p[Keys.LOW_END_PERF] ?: true,
             useRealtimeBlur = p[Keys.REALTIME_BLUR] ?: false,
+            vaultGestureMode = p[Keys.VAULT_GESTURE_MODE] ?: "pinch_or_two_finger",
             lockBgStyle = p[Keys.LOCK_BG_STYLE] ?: "scrim",
             lockAccentPreset = p[Keys.LOCK_ACCENT] ?: "auto",
             lockKeypadStyle = p[Keys.LOCK_KEYPAD] ?: "circle",
@@ -160,6 +175,10 @@ class LauncherPreferencesStore(private val context: Context) {
         context.gridLaunchStore.edit { it[Keys.MATERIAL_YOU] = enabled }
     }
 
+    suspend fun setWallpaperPresetId(presetId: String) {
+        context.gridLaunchStore.edit { it[Keys.WALLPAPER_PRESET_ID] = presetId }
+    }
+
     suspend fun setGridDimensions(columns: Int, rows: Int) {
         context.gridLaunchStore.edit {
             it[Keys.COLUMNS] = columns.coerceIn(3, 6)
@@ -167,15 +186,36 @@ class LauncherPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun setIconAppearance(shape: String? = null, sizeDp: Int? = null, showLabels: Boolean? = null) {
+        context.gridLaunchStore.edit { prefs ->
+            shape?.let { prefs[Keys.ICON_SHAPE] = it }
+            sizeDp?.let { prefs[Keys.ICON_SIZE_DP] = it.coerceIn(40, 58) }
+            showLabels?.let { prefs[Keys.SHOW_APP_LABELS] = it }
+        }
+    }
+
+    suspend fun setDockVisible(visible: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.DOCK_VISIBLE] = visible }
+    }
+
     suspend fun setLockLayout(locked: Boolean) {
         context.gridLaunchStore.edit { it[Keys.LOCK_LAYOUT] = locked }
     }
 
-    suspend fun setLowEndPerformanceMode(enabled: Boolean) {
+    suspend fun setPerformanceProfile(lowEnd: Boolean) {
         context.gridLaunchStore.edit {
-            it[Keys.LOW_END_PERF] = enabled
-            if (enabled) it[Keys.REALTIME_BLUR] = false
+            it[Keys.LOW_END_PERF] = lowEnd
+            it[Keys.REALTIME_BLUR] = !lowEnd
+            it[Keys.ANIM_SPEED] = if (lowEnd) "fast" else "normal"
         }
+    }
+
+    suspend fun setRealtimeBlur(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.REALTIME_BLUR] = enabled }
+    }
+
+    suspend fun setVaultGestureMode(mode: String) {
+        context.gridLaunchStore.edit { it[Keys.VAULT_GESTURE_MODE] = mode }
     }
 
     suspend fun setTopSwipeZonePercent(percent: Int) {
@@ -224,6 +264,17 @@ class LauncherPreferencesStore(private val context: Context) {
         context.gridLaunchStore.edit { it[Keys.SHOW_STACKED_WIDGET] = show }
     }
 
+    suspend fun setPackageHidden(packageName: String, hidden: Boolean) {
+        context.gridLaunchStore.edit { prefs ->
+            val current = prefs[Keys.HIDDEN_PACKAGES] ?: emptySet()
+            prefs[Keys.HIDDEN_PACKAGES] = if (hidden) {
+                current + packageName
+            } else {
+                current - packageName
+            }
+        }
+    }
+
     suspend fun toggleHiddenPackage(packageName: String) {
         context.gridLaunchStore.edit { prefs ->
             val current = prefs[Keys.HIDDEN_PACKAGES] ?: emptySet()
@@ -260,6 +311,31 @@ class LauncherPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun restoreFromBackupJson(config: JSONObject) {
+        context.gridLaunchStore.edit { prefs ->
+            config.optString("themeMode").takeIf { it.isNotBlank() }?.let { prefs[Keys.THEME_MODE] = it }
+            if (config.has("useMaterialYou")) prefs[Keys.MATERIAL_YOU] = config.optBoolean("useMaterialYou", true)
+            config.optString("wallpaperPresetId").takeIf { it.isNotBlank() }?.let { prefs[Keys.WALLPAPER_PRESET_ID] = it }
+            if (config.has("columns")) prefs[Keys.COLUMNS] = config.optInt("columns", 4).coerceIn(3, 6)
+            if (config.has("rows")) prefs[Keys.ROWS] = config.optInt("rows", 5).coerceIn(4, 7)
+            config.optString("iconShape").takeIf { it.isNotBlank() }?.let { prefs[Keys.ICON_SHAPE] = it }
+            if (config.has("iconSizeDp")) prefs[Keys.ICON_SIZE_DP] = config.optInt("iconSizeDp", 48).coerceIn(40, 58)
+            if (config.has("showAppLabels")) prefs[Keys.SHOW_APP_LABELS] = config.optBoolean("showAppLabels", true)
+            if (config.has("dockVisible")) prefs[Keys.DOCK_VISIBLE] = config.optBoolean("dockVisible", true)
+            if (config.has("lowEndPerformanceMode")) prefs[Keys.LOW_END_PERF] = config.optBoolean("lowEndPerformanceMode", true)
+            config.optString("vaultGestureMode").takeIf { it.isNotBlank() }?.let { prefs[Keys.VAULT_GESTURE_MODE] = it }
+            config.optString("homePackages").takeIf { config.has("homePackages") }?.let { prefs[Keys.HOME_PACKAGES] = it }
+            config.optString("dockPackages").takeIf { config.has("dockPackages") }?.let { prefs[Keys.DOCK_PACKAGES] = it }
+            config.optJSONArray("hiddenPackages")?.let { arr ->
+                prefs[Keys.HIDDEN_PACKAGES] = List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }.toSet()
+            }
+            config.optString("foldersJson").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.FOLDERS_JSON] = it
+                prefs[Keys.FOLDERS_INIT] = true
+            }
+        }
+    }
+
     private fun parseFoldersJson(raw: String?): List<DrawerFolder> {
         if (raw.isNullOrBlank()) return emptyList()
         return runCatching {
@@ -276,7 +352,7 @@ class LauncherPreferencesStore(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun encodeFoldersJson(folders: List<DrawerFolder>): String {
+    fun encodeFoldersJson(folders: List<DrawerFolder>): String {
         val arr = JSONArray()
         folders.forEach { folder ->
             arr.put(JSONObject().apply {
