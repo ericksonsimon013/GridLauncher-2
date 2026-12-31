@@ -37,8 +37,22 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Prepare Release Signing Key & Version Code
+        env:
+          KEYSTORE_B64: ${{ secrets.GRIDLAUNCH_KEYSTORE_BASE64 }}
+        run: |
+          echo "GRIDLAUNCH_VERSION_CODE=$((10 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/gridlaunch-release.jks"
+            echo "GRIDLAUNCH_KEYSTORE_PATH=$RUNNER_TEMP/gridlaunch-release.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Release APK
         working-directory: android
+        env:
+          GRIDLAUNCH_KEYSTORE_PASSWORD: ${{ secrets.GRIDLAUNCH_KEYSTORE_PASSWORD }}
+          GRIDLAUNCH_KEY_ALIAS: ${{ secrets.GRIDLAUNCH_KEY_ALIAS }}
+          GRIDLAUNCH_KEY_PASSWORD: ${{ secrets.GRIDLAUNCH_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon --console=plain
 
       - name: Upload GridLaunch APK
