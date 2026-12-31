@@ -15,8 +15,8 @@ android {
         // Verified target profile: Nokia 2.4 (3 GB RAM, Helio P22, 720x1600 HD+)
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "2.2.0-lowram"
+        versionCode = 4
+        versionName = "2.3.0-lowram"
     }
 
     signingConfigs {
@@ -44,8 +44,10 @@ android {
                 "proguard-rules.pro"
             )
             val storePath = System.getenv("GRIDLAUNCH_KEYSTORE_PATH")
-            if (!storePath.isNullOrBlank()) {
-                signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (!storePath.isNullOrBlank()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
             }
         }
     }

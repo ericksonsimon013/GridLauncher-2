@@ -1,7 +1,9 @@
 package com.teelee.gridlaunch
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
+import android.content.IntentFilter
 import android.os.Bundle
 import android.provider.AlarmClock
 import androidx.activity.compose.BackHandler
@@ -42,6 +44,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.CalendarToday
@@ -67,10 +70,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -78,7 +82,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +92,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -119,6 +125,13 @@ private val ALPHABET_INDEX = ('A'..'Z').map { it.toString() }
 class MainActivity : FragmentActivity() {
 
     private var launcherViewModel: LauncherViewModel? = null
+    private var packageReceiverRegistered = false
+
+    private val packageChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            launcherViewModel?.refreshInstalledAppsAsync(force = true)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -156,10 +169,37 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!packageReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_CHANGED)
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(
+                this,
+                packageChangeReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            packageReceiverRegistered = true
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (packageReceiverRegistered) {
+            runCatching { unregisterReceiver(packageChangeReceiver) }
+            packageReceiverRegistered = false
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         launcherViewModel?.syncSystemStates()
-        launcherViewModel?.refreshInstalledAppsAsync()
+        launcherViewModel?.refreshInstalledAppsAsync(force = false)
     }
 }
 
@@ -170,6 +210,7 @@ private fun GridLaunchRoot(
     onPickWallpaper: (WallpaperTarget) -> Unit
 ) {
     val context = LocalContext.current
+    val appRepo = viewModel.appIndexRepository
     var selectedAppForMenu by remember { mutableStateOf<AppRecord?>(null) }
     var openFolder by remember { mutableStateOf<DrawerFolder?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
@@ -222,6 +263,7 @@ private fun GridLaunchRoot(
             HomeScreenContent(
                 state = state,
                 viewModel = viewModel,
+                appIndexRepository = appRepo,
                 onOpenFolder = { openFolder = it },
                 onAppLongPress = { selectedAppForMenu = it }
             )
@@ -250,6 +292,7 @@ private fun GridLaunchRoot(
             ActiveOverlay.DRAWER -> AppDrawerOverlay(
                 state = state,
                 viewModel = viewModel,
+                appIndexRepository = appRepo,
                 onOpenFolder = { openFolder = it },
                 onCreateFolder = { showCreateFolderDialog = true },
                 onAppLongPress = { selectedAppForMenu = it },
@@ -280,8 +323,9 @@ private fun GridLaunchRoot(
         // 4. Folder Popup Dialog
         openFolder?.let { folder ->
             val currentFolder = state.effectiveFolders.find { it.id == folder.id } ?: folder
-            val byPkg = state.allApps.associateBy { it.packageName }
-            val folderApps = currentFolder.packageNames.mapNotNull { byPkg[it] }
+            val folderApps = remember(currentFolder.packageNames, state.appsByPackage) {
+                currentFolder.packageNames.mapNotNull { state.appsByPackage[it] }
+            }
             AlertDialog(
                 onDismissRequest = { openFolder = null },
                 title = { Text(currentFolder.name) },
@@ -295,9 +339,14 @@ private fun GridLaunchRoot(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.height(210.dp)
                         ) {
-                            items(items = folderApps, key = { it.stableKey }) { app ->
+                            items(
+                                items = folderApps,
+                                key = { it.stableKey },
+                                contentType = { "app_icon" }
+                            ) { app ->
                                 AppIconTile(
                                     app = app,
+                                    appIndexRepository = appRepo,
                                     badgeCount = state.badges[app.packageName]?.count ?: 0,
                                     textColor = MaterialTheme.colorScheme.onSurface,
                                     onClick = {
@@ -477,13 +526,33 @@ private fun GridLaunchRoot(
 private fun HomeScreenContent(
     state: LauncherUiState,
     viewModel: LauncherViewModel,
+    appIndexRepository: AppIndexRepository,
     onOpenFolder: (DrawerFolder) -> Unit,
     onAppLongPress: (AppRecord) -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
     val context = LocalContext.current
-    val timeText = remember { SimpleDateFormat("h:mm", Locale.getDefault()).format(Date()) }
-    val dateText = remember { SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date()) }
+    var clockEpochMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                clockEpochMs = System.currentTimeMillis()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    val timeFormat = remember { SimpleDateFormat("h:mm", Locale.getDefault()) }
+    val dateFormat = remember { SimpleDateFormat("EEE, MMM d", Locale.getDefault()) }
+    val timeText = remember(clockEpochMs) { timeFormat.format(Date(clockEpochMs)) }
+    val dateText = remember(clockEpochMs) { dateFormat.format(Date(clockEpochMs)) }
     val pagerState = rememberPagerState(pageCount = { 2 })
 
     Column(
@@ -536,19 +605,19 @@ private fun HomeScreenContent(
             }
 
             if (!state.isDefaultLauncher) {
-                Surface(
-                    color = tokens.dockColor,
-                    shape = RoundedCornerShape(14.dp),
+                val pillShape = RoundedCornerShape(14.dp)
+                Box(
                     modifier = Modifier
-                        .border(1.dp, tokens.borderColor, RoundedCornerShape(14.dp))
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(pillShape)
+                        .background(tokens.dockColor, pillShape)
+                        .border(1.dp, tokens.borderColor, pillShape)
                         .clickable { LauncherPermissionsManager.openDefaultHomeSettings(context) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(
                         "Set default",
                         style = MaterialTheme.typography.labelMedium,
-                        color = tokens.onScrimColor,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        color = tokens.onScrimColor
                     )
                 }
             }
@@ -556,100 +625,99 @@ private fun HomeScreenContent(
 
         // Stacked Widget Card (matching preview Layer 1/2 card)
         if (state.settings.showStackedWidget) {
-            Surface(
-                color = tokens.dockColor,
-                shape = RoundedCornerShape(20.dp),
+            val widgetShape = RoundedCornerShape(20.dp)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, tokens.borderColor, RoundedCornerShape(20.dp))
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(widgetShape)
+                    .background(tokens.dockColor, widgetShape)
+                    .border(1.dp, tokens.borderColor, widgetShape)
                     .clickable { viewModel.flipStackLayer() }
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    if (state.activeStackLayer == 0) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.CalendarToday,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column {
-                                Text(
-                                    "At a Glance · $dateText",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = tokens.onScrimColor
-                                )
-                                Text(
-                                    "Battery ${state.controlPanelState.batteryPercent}% · Swipe top corners for panels",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = tokens.secondaryTextColor
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.BatteryStd,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column {
-                                Text(
-                                    if (state.settings.lowEndPerformanceMode) "Performance Mode Active" else "Low-RAM Ready",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = tokens.onScrimColor
-                                )
-                                Text(
-                                    "${state.allApps.size} apps indexed · Tap to open settings",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = tokens.secondaryTextColor
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(tokens.borderColor)
-                    )
-                    Spacer(Modifier.height(8.dp))
+                if (state.activeStackLayer == 0) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Layers,
-                                contentDescription = null,
-                                tint = tokens.secondaryTextColor,
-                                modifier = Modifier.size(13.dp)
+                        Icon(
+                            Icons.Rounded.CalendarToday,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                "At a Glance · $dateText",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.onScrimColor
                             )
                             Text(
-                                "Layer ${state.activeStackLayer + 1}/2",
-                                style = MaterialTheme.typography.labelSmall,
+                                "Battery ${state.controlPanelState.batteryPercent}% · Swipe top corners for panels",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = tokens.secondaryTextColor
                             )
                         }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.BatteryStd,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                if (state.settings.lowEndPerformanceMode) "Performance Mode Active" else "Low-RAM Ready",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.onScrimColor
+                            )
+                            Text(
+                                "${state.allApps.size} apps indexed · Tap to flip",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.secondaryTextColor
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(tokens.borderColor)
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Layers,
+                            contentDescription = null,
+                            tint = tokens.secondaryTextColor,
+                            modifier = Modifier.size(13.dp)
+                        )
                         Text(
-                            "Tap to flip stack",
+                            "Layer ${state.activeStackLayer + 1}/2",
                             style = MaterialTheme.typography.labelSmall,
                             color = tokens.secondaryTextColor
                         )
                     }
+                    Text(
+                        "Tap to flip stack",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.secondaryTextColor
+                    )
                 }
             }
         }
@@ -668,35 +736,38 @@ private fun HomeScreenContent(
             } else {
                 HorizontalPager(
                     state = pagerState,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    beyondViewportPageCount = 1
                 ) { pageIdx ->
                     if (pageIdx == 0) {
+                        val homeRows = remember(state.homeGridApps, state.settings.columns) {
+                            state.homeGridApps.chunked(state.settings.columns)
+                        }
+                        val shownFolders = remember(state.effectiveFolders, state.settings.columns) {
+                            state.effectiveFolders.take(state.settings.columns)
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            // 2x2 Mini-Folder Row (if any folders exist)
-                            if (state.effectiveFolders.isNotEmpty()) {
+                            if (shownFolders.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    state.effectiveFolders.take(state.settings.columns).forEach { folder ->
+                                    shownFolders.forEach { folder ->
                                         Box(modifier = Modifier.weight(1f)) {
                                             HomeFolderTile(
                                                 folder = folder,
-                                                allApps = state.allApps,
+                                                appsByPackage = state.appsByPackage,
                                                 onClick = { onOpenFolder(folder) }
                                             )
                                         }
                                     }
-                                    val blanks = (state.settings.columns - state.effectiveFolders.take(state.settings.columns).size).coerceAtLeast(0)
-                                    repeat(blanks) {
+                                    repeat((state.settings.columns - shownFolders.size).coerceAtLeast(0)) {
                                         Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
 
-                            // Curated Home App Grid (rows of 4 icons)
-                            val chunked = state.homeGridApps.chunked(state.settings.columns)
-                            chunked.forEach { rowApps ->
+                            homeRows.forEach { rowApps ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -705,6 +776,7 @@ private fun HomeScreenContent(
                                         Box(modifier = Modifier.weight(1f)) {
                                             AppIconTile(
                                                 app = app,
+                                                appIndexRepository = appIndexRepository,
                                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
                                                 textColor = Color.White,
                                                 onClick = { viewModel.launchApp(app) },
@@ -719,13 +791,11 @@ private fun HomeScreenContent(
                             }
                         }
                     } else {
-                        val pageTwoApps = state.allApps
-                            .filter { it.packageName !in state.settings.hiddenPackages }
-                            .drop(6)
-                            .take(state.settings.columns * 2)
-                        val chunked = pageTwoApps.chunked(state.settings.columns)
+                        val pageTwoRows = remember(state.homePageTwoApps, state.settings.columns) {
+                            state.homePageTwoApps.chunked(state.settings.columns)
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            chunked.forEach { rowApps ->
+                            pageTwoRows.forEach { rowApps ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -734,6 +804,7 @@ private fun HomeScreenContent(
                                         Box(modifier = Modifier.weight(1f)) {
                                             AppIconTile(
                                                 app = app,
+                                                appIndexRepository = appIndexRepository,
                                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
                                                 textColor = Color.White,
                                                 onClick = { viewModel.launchApp(app) },
@@ -754,7 +825,6 @@ private fun HomeScreenContent(
 
         // Page Dots + Search Pill + Dock + Bottom Hint
         Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            // Page Dots
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 repeat(2) { idx ->
                     val selected = pagerState.currentPage == idx
@@ -774,87 +844,80 @@ private fun HomeScreenContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    color = tokens.dockColor,
-                    shape = RoundedCornerShape(18.dp),
+                val searchShape = RoundedCornerShape(18.dp)
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp)
-                        .border(1.dp, tokens.borderColor, RoundedCornerShape(18.dp))
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(searchShape)
+                        .background(tokens.dockColor, searchShape)
+                        .border(1.dp, tokens.borderColor, searchShape)
                         .clickable {
                             viewModel.updateDrawerSearch("")
                             viewModel.setOverlay(ActiveOverlay.DRAWER)
                         }
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.Search,
-                            contentDescription = "Search",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            "Search apps, vault, or settings",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = tokens.secondaryTextColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = "Search",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        "Search apps, vault, or settings",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.secondaryTextColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
-                Surface(
-                    color = tokens.dockColor,
-                    shape = RoundedCornerShape(16.dp),
+                val gearShape = RoundedCornerShape(16.dp)
+                Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .border(1.dp, tokens.borderColor, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                        .clickable { viewModel.setOverlay(ActiveOverlay.SETTINGS) }
+                        .clip(gearShape)
+                        .background(tokens.dockColor, gearShape)
+                        .border(1.dp, tokens.borderColor, gearShape)
+                        .clickable { viewModel.setOverlay(ActiveOverlay.SETTINGS) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = tokens.onScrimColor,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                    Icon(
+                        Icons.Rounded.Settings,
+                        contentDescription = "Settings",
+                        tint = tokens.onScrimColor,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
 
             // Translucent 4-Slot Dock
             if (state.settings.dockVisible) {
-                Surface(
-                    color = tokens.dockColor,
-                    shape = RoundedCornerShape(24.dp),
+                val dockShape = RoundedCornerShape(24.dp)
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, tokens.borderColor, RoundedCornerShape(24.dp))
+                        .clip(dockShape)
+                        .background(tokens.dockColor, dockShape)
+                        .border(1.dp, tokens.borderColor, dockShape)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        state.dockApps.forEach { app ->
-                            Box(modifier = Modifier.weight(1f)) {
-                                AppIconTile(
-                                    app = app,
-                                    badgeCount = state.badges[app.packageName]?.count ?: 0,
-                                    showLabel = false,
-                                    textColor = tokens.onScrimColor,
-                                    onClick = { viewModel.launchApp(app) },
-                                    onLongClick = { onAppLongPress(app) }
-                                )
-                            }
+                    state.dockApps.forEach { app ->
+                        Box(modifier = Modifier.weight(1f)) {
+                            AppIconTile(
+                                app = app,
+                                appIndexRepository = appIndexRepository,
+                                badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                showLabel = false,
+                                textColor = tokens.onScrimColor,
+                                onClick = { viewModel.launchApp(app) },
+                                onLongClick = { onAppLongPress(app) }
+                            )
                         }
                     }
                 }
@@ -904,14 +967,14 @@ private fun HomeScreenContent(
 @Composable
 private fun HomeFolderTile(
     folder: DrawerFolder,
-    allApps: List<AppRecord>,
+    appsByPackage: Map<String, AppRecord>,
     onClick: () -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
-    val byPkg = remember(allApps) { allApps.associateBy { it.packageName } }
-    val miniApps = remember(folder.packageNames, byPkg) {
-        folder.packageNames.mapNotNull { byPkg[it] }.take(4)
+    val miniApps = remember(folder.packageNames, appsByPackage) {
+        folder.packageNames.mapNotNull { appsByPackage[it] }.take(4)
     }
+    val boxShape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -920,41 +983,36 @@ private fun HomeFolderTile(
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Surface(
-            color = tokens.dockColor,
-            shape = RoundedCornerShape(16.dp),
+        Column(
             modifier = Modifier
                 .size(52.dp)
-                .border(1.dp, tokens.borderColor, RoundedCornerShape(16.dp))
+                .clip(boxShape)
+                .background(tokens.dockColor, boxShape)
+                .border(1.dp, tokens.borderColor, boxShape)
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                for (row in 0..1) {
-                    Row(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        for (col in 0..1) {
-                            val item = miniApps.getOrNull(row * 2 + col)
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (item != null) {
-                                    Text(
-                                        item.label.take(1).uppercase(),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
+            for (row in 0..1) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (col in 0..1) {
+                        val item = miniApps.getOrNull(row * 2 + col)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (item != null) {
+                                Text(
+                                    item.firstLetter,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                     }
@@ -1090,31 +1148,27 @@ private fun HomeSheetTile(
     val tokens = LocalGridLaunchTokens.current
     val bg = if (highlighted) MaterialTheme.colorScheme.primary else tokens.cardColor
     val fg = if (highlighted) MaterialTheme.colorScheme.onPrimary else tokens.onScrimColor
+    val tileShape = RoundedCornerShape(18.dp)
 
-    Surface(
-        color = bg,
-        shape = RoundedCornerShape(18.dp),
+    Column(
         modifier = modifier
             .height(74.dp)
-            .border(1.dp, tokens.borderColor, RoundedCornerShape(18.dp))
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .clip(tileShape)
+            .background(bg, tileShape)
+            .border(1.dp, tokens.borderColor, tileShape)
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.height(6.dp))
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.height(6.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1122,6 +1176,7 @@ private fun HomeSheetTile(
 private fun AppDrawerOverlay(
     state: LauncherUiState,
     viewModel: LauncherViewModel,
+    appIndexRepository: AppIndexRepository,
     onOpenFolder: (DrawerFolder) -> Unit,
     onCreateFolder: () -> Unit,
     onAppLongPress: (AppRecord) -> Unit,
@@ -1131,9 +1186,7 @@ private fun AppDrawerOverlay(
     val gridState = rememberLazyGridState()
     val coroutineScope = rememberCoroutineScope()
     val apps = state.visibleDrawerApps
-    val activeLetters = remember(apps) {
-        apps.mapNotNull { it.label.firstOrNull()?.uppercaseChar()?.toString() }.toSet()
-    }
+    val activeLetters = state.drawerActiveLetters
     var dragDownY by remember { mutableStateOf(0f) }
 
     Column(
@@ -1152,7 +1205,7 @@ private fun AppDrawerOverlay(
                     detectVerticalDragGestures(
                         onVerticalDrag = { _, dragAmount ->
                             dragDownY += dragAmount
-                            if (dragDownY > 110f) {
+                            if (dragDownY > 90f) {
                                 dragDownY = 0f
                                 onClose()
                             }
@@ -1173,7 +1226,7 @@ private fun AppDrawerOverlay(
             )
         }
 
-        // Top Search Bar + New Folder Button (NO vault lock icon in top right!)
+        // Fast Lightweight Search Bar + New Folder Button (NO vault lock icon in top right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1181,39 +1234,74 @@ private fun AppDrawerOverlay(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
-                value = state.drawerSearchQuery,
-                onValueChange = { viewModel.updateDrawerSearch(it) },
-                placeholder = { Text("Search installed apps") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = if (state.drawerSearchQuery.isNotEmpty()) {
-                    {
-                        IconButton(onClick = { viewModel.updateDrawerSearch("") }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                        }
-                    }
-                } else null,
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.weight(1f)
-            )
-            Surface(
-                color = tokens.cardColor,
-                shape = RoundedCornerShape(14.dp),
+            val searchShape = RoundedCornerShape(16.dp)
+            Row(
                 modifier = Modifier
-                    .size(48.dp)
-                    .border(1.dp, tokens.borderColor, RoundedCornerShape(14.dp))
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onCreateFolder)
+                    .weight(1f)
+                    .height(46.dp)
+                    .clip(searchShape)
+                    .background(tokens.cardColor, searchShape)
+                    .border(1.dp, tokens.borderColor, searchShape)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Rounded.CreateNewFolder,
-                        contentDescription = "New folder",
-                        tint = tokens.onScrimColor,
-                        modifier = Modifier.size(20.dp)
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (state.drawerSearchQuery.isEmpty()) {
+                        Text(
+                            "Search installed apps",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.secondaryTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = state.drawerSearchQuery,
+                        onValueChange = { viewModel.updateDrawerSearch(it) },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = tokens.onScrimColor),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
+                if (state.drawerSearchQuery.isNotEmpty()) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Clear search",
+                        tint = tokens.secondaryTextColor,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { viewModel.updateDrawerSearch("") }
+                    )
+                }
+            }
+
+            val folderBtnShape = RoundedCornerShape(14.dp)
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(folderBtnShape)
+                    .background(tokens.cardColor, folderBtnShape)
+                    .border(1.dp, tokens.borderColor, folderBtnShape)
+                    .clickable(onClick = onCreateFolder),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.CreateNewFolder,
+                    contentDescription = "New folder",
+                    tint = tokens.onScrimColor,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
 
@@ -1228,43 +1316,46 @@ private fun AppDrawerOverlay(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val chipShape = RoundedCornerShape(10.dp)
                 listOf("az" to "A-Z", "recent" to "Recent", "usage" to "Usage").forEach { (id, label) ->
                     val selected = state.settings.drawerSortMode == id
-                    Surface(
-                        color = if (selected) tokens.cardColor else Color.Transparent,
-                        shape = RoundedCornerShape(10.dp),
+                    Box(
                         modifier = Modifier
+                            .clip(chipShape)
+                            .background(if (selected) tokens.cardColor else Color.Transparent, chipShape)
                             .border(
                                 1.dp,
                                 if (selected) tokens.borderColor else Color.Transparent,
-                                RoundedCornerShape(10.dp)
+                                chipShape
                             )
-                            .clip(RoundedCornerShape(10.dp))
                             .clickable { viewModel.setDrawerSortMode(id) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
                     ) {
                         Text(
                             label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) tokens.onScrimColor else tokens.secondaryTextColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            color = if (selected) tokens.onScrimColor else tokens.secondaryTextColor
                         )
                     }
                 }
             }
 
-            Surface(
-                color = if (state.settings.drawerShowCategories) MaterialTheme.colorScheme.primary else tokens.cardColor,
-                shape = RoundedCornerShape(10.dp),
+            val catShape = RoundedCornerShape(10.dp)
+            Box(
                 modifier = Modifier
-                    .border(1.dp, tokens.borderColor, RoundedCornerShape(10.dp))
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(catShape)
+                    .background(
+                        if (state.settings.drawerShowCategories) MaterialTheme.colorScheme.primary else tokens.cardColor,
+                        catShape
+                    )
+                    .border(1.dp, tokens.borderColor, catShape)
                     .clickable { viewModel.toggleDrawerCategories() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Text(
                     "Categories",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (state.settings.drawerShowCategories) MaterialTheme.colorScheme.onPrimary else tokens.onScrimColor,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    color = if (state.settings.drawerShowCategories) MaterialTheme.colorScheme.onPrimary else tokens.onScrimColor
                 )
             }
         }
@@ -1284,7 +1375,11 @@ private fun AppDrawerOverlay(
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 if (state.effectiveFolders.isNotEmpty() && state.drawerSearchQuery.isBlank()) {
-                    item(span = { GridItemSpan(state.settings.columns) }, key = "folders_hdr") {
+                    item(
+                        span = { GridItemSpan(state.settings.columns) },
+                        key = "folders_hdr",
+                        contentType = "folder_row"
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 "Custom folders · ${state.effectiveFolders.size}",
@@ -1293,37 +1388,34 @@ private fun AppDrawerOverlay(
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(items = state.effectiveFolders, key = { it.id }) { folder ->
-                                    Surface(
-                                        color = tokens.cardColor,
-                                        shape = RoundedCornerShape(14.dp),
+                                    val folderChipShape = RoundedCornerShape(14.dp)
+                                    Row(
                                         modifier = Modifier
-                                            .border(1.dp, tokens.borderColor, RoundedCornerShape(14.dp))
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(folderChipShape)
+                                            .background(tokens.cardColor, folderChipShape)
+                                            .border(1.dp, tokens.borderColor, folderChipShape)
                                             .clickable { onOpenFolder(folder) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Folder,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
+                                        Icon(
+                                            Icons.Rounded.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                folder.name,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = tokens.onScrimColor
                                             )
-                                            Column {
-                                                Text(
-                                                    folder.name,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = tokens.onScrimColor
-                                                )
-                                                Text(
-                                                    "${folder.packageNames.size} apps",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = tokens.secondaryTextColor
-                                                )
-                                            }
+                                            Text(
+                                                "${folder.packageNames.size} apps",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.secondaryTextColor
+                                            )
                                         }
                                     }
                                 }
@@ -1333,15 +1425,24 @@ private fun AppDrawerOverlay(
                 }
 
                 if (state.settings.drawerShowCategories && state.drawerSearchQuery.isBlank()) {
-                    val userApps = apps.filter { !it.isSystemApp }
-                    val systemApps = apps.filter { it.isSystemApp }
+                    val userApps = state.drawerUserApps
+                    val systemApps = state.drawerSystemApps
                     if (userApps.isNotEmpty()) {
-                        item(span = { GridItemSpan(state.settings.columns) }, key = "cat_user") {
+                        item(
+                            span = { GridItemSpan(state.settings.columns) },
+                            key = "cat_user",
+                            contentType = "section_header"
+                        ) {
                             Text("Installed (${userApps.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
-                        items(items = userApps, key = { "u_${it.stableKey}" }) { app ->
+                        items(
+                            items = userApps,
+                            key = { "u_${it.stableKey}" },
+                            contentType = { "app_icon" }
+                        ) { app ->
                             AppIconTile(
                                 app = app,
+                                appIndexRepository = appIndexRepository,
                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
                                 textColor = tokens.onScrimColor,
                                 onClick = { viewModel.launchApp(app) },
@@ -1350,12 +1451,21 @@ private fun AppDrawerOverlay(
                         }
                     }
                     if (systemApps.isNotEmpty()) {
-                        item(span = { GridItemSpan(state.settings.columns) }, key = "cat_sys") {
+                        item(
+                            span = { GridItemSpan(state.settings.columns) },
+                            key = "cat_sys",
+                            contentType = "section_header"
+                        ) {
                             Text("System (${systemApps.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
-                        items(items = systemApps, key = { "s_${it.stableKey}" }) { app ->
+                        items(
+                            items = systemApps,
+                            key = { "s_${it.stableKey}" },
+                            contentType = { "app_icon" }
+                        ) { app ->
                             AppIconTile(
                                 app = app,
+                                appIndexRepository = appIndexRepository,
                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
                                 textColor = tokens.onScrimColor,
                                 onClick = { viewModel.launchApp(app) },
@@ -1364,9 +1474,14 @@ private fun AppDrawerOverlay(
                         }
                     }
                 } else {
-                    items(items = apps, key = { it.stableKey }) { app ->
+                    items(
+                        items = apps,
+                        key = { it.stableKey },
+                        contentType = { "app_icon" }
+                    ) { app ->
                         AppIconTile(
                             app = app,
+                            appIndexRepository = appIndexRepository,
                             badgeCount = state.badges[app.packageName]?.count ?: 0,
                             textColor = tokens.onScrimColor,
                             onClick = { viewModel.launchApp(app) },
@@ -1395,13 +1510,11 @@ private fun AppDrawerOverlay(
                         color = if (hasApps) tokens.onScrimColor else tokens.secondaryTextColor.copy(alpha = 0.35f),
                         modifier = Modifier
                             .clickable(enabled = hasApps) {
-                                val targetIdx = apps.indexOfFirst {
-                                    it.label.startsWith(letter, ignoreCase = true)
-                                }
-                                if (targetIdx >= 0) {
+                                val targetIdx = state.drawerLetterIndex[letter]
+                                if (targetIdx != null) {
                                     val headerOffset = if (state.effectiveFolders.isNotEmpty() && state.drawerSearchQuery.isBlank()) 1 else 0
                                     coroutineScope.launch {
-                                        gridState.animateScrollToItem(targetIdx + headerOffset)
+                                        gridState.scrollToItem(targetIdx + headerOffset)
                                     }
                                 }
                             }
@@ -1417,16 +1530,21 @@ private fun AppDrawerOverlay(
 @Composable
 private fun AppIconTile(
     app: AppRecord,
+    appIndexRepository: AppIndexRepository,
     badgeCount: Int,
     textColor: Color,
     showLabel: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val context = LocalContext.current
-    val repo = remember(context) { AppIndexRepository(context) }
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = app.stableKey) {
-        value = repo.loadIconBitmap(app)
+    var iconBitmap by remember(app.stableKey) {
+        mutableStateOf<ImageBitmap?>(appIndexRepository.getCachedIcon(app))
+    }
+
+    if (iconBitmap == null) {
+        LaunchedEffect(app.stableKey) {
+            iconBitmap = appIndexRepository.loadIconBitmap(app)
+        }
     }
 
     Column(
@@ -1441,10 +1559,10 @@ private fun AppIconTile(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            val bmp = bitmap
+            val bmp = iconBitmap
             if (bmp != null) {
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = bmp,
                     contentDescription = app.label,
                     modifier = Modifier.size(48.dp)
                 )
@@ -1457,7 +1575,7 @@ private fun AppIconTile(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        app.label.take(1).uppercase(),
+                        app.firstLetter,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary
                     )

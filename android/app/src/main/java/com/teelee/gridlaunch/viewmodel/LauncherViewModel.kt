@@ -4,7 +4,9 @@ import android.content.Context
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -30,11 +32,14 @@ import com.teelee.gridlaunch.os.WallpaperTarget
 import com.teelee.gridlaunch.security.KeystoreLockManager
 import com.teelee.gridlaunch.theme.ThemeMode
 import com.teelee.gridlaunch.ui.SplitPanelTarget
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ActiveOverlay { NONE, DRAWER, SETTINGS, VAULT, ABOUT, HOME_MENU }
 
@@ -46,6 +51,7 @@ enum class PendingPermissionPrompt {
     ACCESSIBILITY_LOCK_OR_SHOT
 }
 
+@Immutable
 data class LauncherUiState(
     val settings: PersistedLauncherSettings = PersistedLauncherSettings(),
     val themeMode: ThemeMode = ThemeMode.DARK,
@@ -63,156 +69,211 @@ data class LauncherUiState(
     val pendingPermissionPrompt: PendingPermissionPrompt = PendingPermissionPrompt.NONE,
     val toastMessage: String? = null,
     val isVaultUnlocked: Boolean = false,
-    val activeStackLayer: Int = 0
-) {
-    private val nonHiddenApps: List<AppRecord>
-        get() = allApps.filter { it.packageName !in settings.hiddenPackages }
+    val activeStackLayer: Int = 0,
+    // Precomputed memoized slices so Compose never filters/sorts lists per frame
+    val appsByPackage: Map<String, AppRecord> = emptyMap(),
+    val visibleDrawerApps: List<AppRecord> = emptyList(),
+    val drawerUserApps: List<AppRecord> = emptyList(),
+    val drawerSystemApps: List<AppRecord> = emptyList(),
+    val drawerActiveLetters: Set<String> = emptySet(),
+    val drawerLetterIndex: Map<String, Int> = emptyMap(),
+    val hiddenApps: List<AppRecord> = emptyList(),
+    val dockApps: List<AppRecord> = emptyList(),
+    val homeGridApps: List<AppRecord> = emptyList(),
+    val homePageTwoApps: List<AppRecord> = emptyList(),
+    val effectiveFolders: List<DrawerFolder> = emptyList(),
+    val orderedControlTiles: List<ControlTileSpec> = emptyList(),
+    val hiddenControlTileIds: Set<String> = ControlPanelTileLibrary.DEFAULT_HIDDEN,
+    val activeControlTiles: List<ControlTileSpec> = emptyList(),
+    val hiddenControlTiles: List<ControlTileSpec> = emptyList()
+)
 
-    val visibleDrawerApps: List<AppRecord>
-        get() {
-            val filtered = nonHiddenApps.filter {
-                drawerSearchQuery.isBlank() ||
-                    it.label.contains(drawerSearchQuery, ignoreCase = true)
-            }
-            return when (settings.drawerSortMode) {
-                "recent" -> filtered.sortedByDescending { it.isSystemApp.not() }
-                "usage" -> filtered.sortedBy { it.label.lowercase() }
-                else -> filtered.sortedBy { it.label.lowercase() }
+private fun LauncherUiState.recomputeAppSlices(): LauncherUiState {
+    val hiddenSet = settings.hiddenPackages
+    val nonHidden = if (hiddenSet.isEmpty()) allApps else allApps.filter { it.packageName !in hiddenSet }
+    val hidden = if (hiddenSet.isEmpty()) emptyList() else allApps.filter { it.packageName in hiddenSet }
+    val byPkg = allApps.associateBy { it.packageName }
+    val nonHiddenByPkg = if (hiddenSet.isEmpty()) byPkg else nonHidden.associateBy { it.packageName }
+
+    // Dock apps
+    val computedDock = computeDockApps(nonHidden, nonHiddenByPkg, settings.dockPackages)
+    val dockSet = computedDock.mapTo(HashSet()) { it.packageName }
+
+    // Home grid apps
+    val computedHome = computeHomeGridApps(nonHidden, nonHiddenByPkg, settings.homePackages, dockSet)
+    val pageTwo = nonHidden.drop(6).take((settings.columns * 2).coerceAtLeast(4))
+
+    // Folders
+    val computedFolders = computeEffectiveFolders(nonHidden, settings)
+
+    // Drawer slice + A-Z fast index
+    val query = drawerSearchQuery.trim()
+    val filteredDrawer = if (query.isEmpty()) {
+        nonHidden
+    } else {
+        nonHidden.filter { it.label.contains(query, ignoreCase = true) }
+    }
+    val sortedDrawer = when (settings.drawerSortMode) {
+        "recent" -> filteredDrawer.sortedByDescending { !it.isSystemApp }
+        else -> filteredDrawer
+    }
+    val userApps = sortedDrawer.filter { !it.isSystemApp }
+    val sysApps = sortedDrawer.filter { it.isSystemApp }
+
+    val activeLetters = HashSet<String>(26)
+    val letterIndex = HashMap<String, Int>(26)
+    sortedDrawer.forEachIndexed { idx, app ->
+        val letter = app.firstLetter
+        activeLetters.add(letter)
+        if (letter !in letterIndex) {
+            letterIndex[letter] = idx
+        }
+    }
+
+    return copy(
+        appsByPackage = byPkg,
+        visibleDrawerApps = sortedDrawer,
+        drawerUserApps = userApps,
+        drawerSystemApps = sysApps,
+        drawerActiveLetters = activeLetters,
+        drawerLetterIndex = letterIndex,
+        hiddenApps = hidden,
+        dockApps = computedDock,
+        homeGridApps = computedHome,
+        homePageTwoApps = pageTwo,
+        effectiveFolders = computedFolders
+    )
+}
+
+private fun LauncherUiState.recomputeControlTiles(): LauncherUiState {
+    val compatible = ControlPanelTileLibrary.compatibleTiles(Build.VERSION.SDK_INT)
+    val byId = compatible.associateBy { it.id }
+    val savedOrder = settings.controlPanelTileOrder
+        .split(",")
+        .filter { it.isNotBlank() && it in byId }
+    val missing = compatible.map { it.id }.filter { it !in savedOrder }
+    val ordered = (savedOrder + missing).mapNotNull { byId[it] }
+    val hiddenIds = if (settings.controlPanelHiddenTiles.isBlank() && settings.controlPanelTileOrder.isBlank()) {
+        ControlPanelTileLibrary.DEFAULT_HIDDEN
+    } else {
+        settings.controlPanelHiddenTiles.split(",").filter { it.isNotBlank() }.toSet()
+    }
+    return copy(
+        orderedControlTiles = ordered,
+        hiddenControlTileIds = hiddenIds,
+        activeControlTiles = ordered.filter { it.id !in hiddenIds },
+        hiddenControlTiles = ordered.filter { it.id in hiddenIds }
+    )
+}
+
+private fun computeDockApps(
+    available: List<AppRecord>,
+    byPkg: Map<String, AppRecord>,
+    savedDockPackages: List<String>
+): List<AppRecord> {
+    if (available.isEmpty()) return emptyList()
+    if (savedDockPackages.isNotEmpty()) {
+        val pinned = savedDockPackages.mapNotNull { byPkg[it] }
+        if (pinned.isNotEmpty()) return pinned.take(4)
+    }
+    val preferredMatchers = listOf(
+        listOf("dialer", "phone", "contacts"),
+        listOf("messaging", "messages", "sms"),
+        listOf("chrome", "browser", "firefox", "opera"),
+        listOf("camera")
+    )
+    val chosen = ArrayList<AppRecord>(4)
+    preferredMatchers.forEach { keywords ->
+        val match = available.firstOrNull { app ->
+            app !in chosen && keywords.any { kw ->
+                app.label.contains(kw, ignoreCase = true) ||
+                    app.packageName.contains(kw, ignoreCase = true)
             }
         }
+        if (match != null) chosen += match
+    }
+    available.forEach { app ->
+        if (chosen.size < 4 && app !in chosen) chosen += app
+    }
+    return chosen.take(4)
+}
 
-    val hiddenApps: List<AppRecord>
-        get() = allApps.filter { it.packageName in settings.hiddenPackages }
-
-    val dockApps: List<AppRecord>
-        get() {
-            val available = nonHiddenApps
-            if (available.isEmpty()) return emptyList()
-            val byPkg = available.associateBy { it.packageName }
-            if (settings.dockPackages.isNotEmpty()) {
-                val pinned = settings.dockPackages.mapNotNull { byPkg[it] }
-                if (pinned.isNotEmpty()) return pinned.take(4)
+private fun computeHomeGridApps(
+    available: List<AppRecord>,
+    byPkg: Map<String, AppRecord>,
+    savedHomePackages: List<String>,
+    dockSet: Set<String>
+): List<AppRecord> {
+    if (available.isEmpty()) return emptyList()
+    if (savedHomePackages.isNotEmpty()) {
+        return savedHomePackages.mapNotNull { byPkg[it] }
+    }
+    val keywords = listOf("photos", "gallery", "keep", "notes", "calendar", "files", "clock", "calculator", "play store", "gmail")
+    val picked = ArrayList<AppRecord>(6)
+    keywords.forEach { kw ->
+        if (picked.size < 6) {
+            val match = available.firstOrNull { app ->
+                app.packageName !in dockSet &&
+                    app !in picked &&
+                    (app.label.contains(kw, ignoreCase = true) || app.packageName.contains(kw, ignoreCase = true))
             }
-            // Curated default dock matching Phone, Messages, Chrome/Browser, Camera
-            val preferredMatchers = listOf(
-                listOf("dialer", "phone", "contacts"),
-                listOf("messaging", "messages", "sms"),
-                listOf("chrome", "browser", "firefox", "opera"),
-                listOf("camera")
-            )
-            val chosen = mutableListOf<AppRecord>()
-            preferredMatchers.forEach { keywords ->
-                val match = available.firstOrNull { app ->
-                    app !in chosen && keywords.any { kw ->
-                        app.label.contains(kw, ignoreCase = true) ||
-                            app.packageName.contains(kw, ignoreCase = true)
-                    }
-                }
-                if (match != null) chosen += match
-            }
-            available.forEach { app ->
-                if (chosen.size < 4 && app !in chosen) chosen += app
-            }
-            return chosen.take(4)
+            if (match != null) picked += match
         }
+    }
+    available.forEach { app ->
+        if (picked.size < 6 && app.packageName !in dockSet && app !in picked) picked += app
+    }
+    return picked
+}
 
-    val homeGridApps: List<AppRecord>
-        get() {
-            val available = nonHiddenApps
-            if (available.isEmpty()) return emptyList()
-            val byPkg = available.associateBy { it.packageName }
-            if (settings.homePackages.isNotEmpty()) {
-                return settings.homePackages.mapNotNull { byPkg[it] }
-            }
-            // Clean curated Page 0 icons (Photos, Keep/Notes, Calendar, Files, Clock, Calculator/Play Store)
-            val dockSet = dockApps.map { it.packageName }.toSet()
-            val keywords = listOf("photos", "gallery", "keep", "notes", "calendar", "files", "clock", "calculator", "play store", "gmail")
-            val picked = mutableListOf<AppRecord>()
-            keywords.forEach { kw ->
-                if (picked.size < 6) {
-                    val match = available.firstOrNull { app ->
-                        app.packageName !in dockSet &&
-                            app !in picked &&
-                            (app.label.contains(kw, ignoreCase = true) || app.packageName.contains(kw, ignoreCase = true))
-                    }
-                    if (match != null) picked += match
-                }
-            }
-            available.forEach { app ->
-                if (picked.size < 6 && app.packageName !in dockSet && app !in picked) picked += app
-            }
-            return picked
-        }
+private fun computeEffectiveFolders(
+    available: List<AppRecord>,
+    settings: PersistedLauncherSettings
+): List<DrawerFolder> {
+    if (settings.foldersInitialized || settings.folders.isNotEmpty()) {
+        return settings.folders
+    }
+    if (available.isEmpty()) return emptyList()
+    val workKeywords = listOf("calendar", "keep", "notes", "gmail", "files", "drive", "docs", "contacts")
+    val mediaKeywords = listOf("photos", "gallery", "music", "player", "radio", "youtube", "play games", "camera")
+    val workPkgs = available
+        .filter { app -> workKeywords.any { app.label.contains(it, ignoreCase = true) || app.packageName.contains(it, ignoreCase = true) } }
+        .take(4)
+        .map { it.packageName }
+    val mediaPkgs = available
+        .filter { app -> app.packageName !in workPkgs && mediaKeywords.any { app.label.contains(it, ignoreCase = true) || app.packageName.contains(it, ignoreCase = true) } }
+        .take(4)
+        .map { it.packageName }
 
-    val effectiveFolders: List<DrawerFolder>
-        get() {
-            if (settings.foldersInitialized || settings.folders.isNotEmpty()) {
-                return settings.folders
-            }
-            val available = nonHiddenApps
-            if (available.isEmpty()) return emptyList()
-            val workKeywords = listOf("calendar", "keep", "notes", "gmail", "files", "drive", "docs", "contacts")
-            val mediaKeywords = listOf("photos", "gallery", "music", "player", "radio", "youtube", "play games", "camera")
-            val workPkgs = available
-                .filter { app -> workKeywords.any { app.label.contains(it, ignoreCase = true) || app.packageName.contains(it, ignoreCase = true) } }
-                .take(4)
-                .map { it.packageName }
-            val mediaPkgs = available
-                .filter { app -> app.packageName !in workPkgs && mediaKeywords.any { app.label.contains(it, ignoreCase = true) || app.packageName.contains(it, ignoreCase = true) } }
-                .take(4)
-                .map { it.packageName }
-
-            return buildList {
-                if (workPkgs.isNotEmpty()) add(DrawerFolder("daily_work", "Daily Work", workPkgs))
-                if (mediaPkgs.isNotEmpty()) add(DrawerFolder("offline_media", "Offline Media", mediaPkgs))
-            }
-        }
-
-    val orderedControlTiles: List<ControlTileSpec>
-        get() {
-            val compatible = ControlPanelTileLibrary.compatibleTiles(Build.VERSION.SDK_INT)
-            val byId = compatible.associateBy { it.id }
-            val savedOrder = settings.controlPanelTileOrder
-                .split(",")
-                .filter { it.isNotBlank() && it in byId }
-            val missing = compatible.map { it.id }.filter { it !in savedOrder }
-            return (savedOrder + missing).mapNotNull { byId[it] }
-        }
-
-    val hiddenControlTileIds: Set<String>
-        get() = if (settings.controlPanelHiddenTiles.isBlank() && settings.controlPanelTileOrder.isBlank()) {
-            ControlPanelTileLibrary.DEFAULT_HIDDEN
-        } else {
-            settings.controlPanelHiddenTiles.split(",").filter { it.isNotBlank() }.toSet()
-        }
-
-    val activeControlTiles: List<ControlTileSpec>
-        get() = orderedControlTiles.filter { it.id !in hiddenControlTileIds }
-
-    val hiddenControlTiles: List<ControlTileSpec>
-        get() = orderedControlTiles.filter { it.id in hiddenControlTileIds }
+    return buildList {
+        if (workPkgs.isNotEmpty()) add(DrawerFolder("daily_work", "Daily Work", workPkgs))
+        if (mediaPkgs.isNotEmpty()) add(DrawerFolder("offline_media", "Offline Media", mediaPkgs))
+    }
 }
 
 class LauncherViewModel(
     private val appContext: Context,
     private val savedState: SavedStateHandle,
-    private val appIndexRepository: AppIndexRepository,
+    val appIndexRepository: AppIndexRepository,
     private val preferencesStore: LauncherPreferencesStore,
     private val controlPanelManager: ControlPanelManager,
     private val wallpaperSetterManager: WallpaperSetterManager
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(LauncherUiState())
+    private val _uiState = MutableStateFlow(LauncherUiState().recomputeControlTiles())
     val uiState: StateFlow<LauncherUiState> = _uiState.asStateFlow()
+
+    private var lastIndexedUptimeMs: Long = 0L
+    private var prewarmJob: Job? = null
 
     init {
         viewModelScope.launch {
             preferencesStore.settingsFlow.collect { prefs ->
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    current.copy(
                         settings = prefs,
                         themeMode = ThemeMode.fromString(prefs.themeMode)
-                    )
+                    ).recomputeAppSlices().recomputeControlTiles()
                 }
             }
         }
@@ -226,24 +287,44 @@ class LauncherViewModel(
                 _uiState.update { it.copy(badges = map) }
             }
         }
-        refreshInstalledAppsAsync()
+        refreshInstalledAppsAsync(force = true)
         syncSystemStates()
     }
 
-    fun refreshInstalledAppsAsync() {
+    fun refreshInstalledAppsAsync(force: Boolean = false) {
+        val now = SystemClock.uptimeMillis()
+        if (!force && lastIndexedUptimeMs > 0L && (now - lastIndexedUptimeMs) < 60_000L) {
+            return
+        }
+        lastIndexedUptimeMs = now
         viewModelScope.launch {
             val apps = appIndexRepository.loadInstalledAppsOnIo()
-            _uiState.update { it.copy(allApps = apps, isIndexingApps = false) }
+            _uiState.update { current ->
+                current.copy(allApps = apps, isIndexingApps = false).recomputeAppSlices()
+            }
+            prewarmJob?.cancel()
+            prewarmJob = viewModelScope.launch {
+                appIndexRepository.prewarmIcons(apps, limit = 56)
+            }
         }
     }
 
     fun syncSystemStates() {
-        _uiState.update {
-            it.copy(
-                controlPanelState = controlPanelManager.readCurrentState(),
-                hasNotificationListenerAccess = GridNotificationListener.isEnabled(appContext),
-                isDefaultLauncher = LauncherPermissionsManager.isDefaultLauncher(appContext)
-            )
+        viewModelScope.launch {
+            val (panelState, notifAccess, defaultHome) = withContext(Dispatchers.Default) {
+                Triple(
+                    controlPanelManager.readCurrentState(),
+                    GridNotificationListener.isEnabled(appContext),
+                    LauncherPermissionsManager.isDefaultLauncher(appContext)
+                )
+            }
+            _uiState.update {
+                it.copy(
+                    controlPanelState = panelState,
+                    hasNotificationListenerAccess = notifAccess,
+                    isDefaultLauncher = defaultHome
+                )
+            }
         }
     }
 
@@ -373,7 +454,10 @@ class LauncherViewModel(
     }
 
     fun updateDrawerSearch(query: String) {
-        _uiState.update { it.copy(drawerSearchQuery = query) }
+        _uiState.update { current ->
+            if (current.drawerSearchQuery == query) current
+            else current.copy(drawerSearchQuery = query).recomputeAppSlices()
+        }
     }
 
     fun dismissPermissionPrompt() {

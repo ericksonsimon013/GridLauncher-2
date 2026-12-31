@@ -5,26 +5,34 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.os.Build
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.ImageBitmap
 import com.teelee.gridlaunch.GridLaunchApp
+import com.teelee.gridlaunch.widgets.IconBitmapCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
+@Immutable
 data class AppRecord(
     val packageName: String,
     val activityName: String,
     val label: String,
     val isSystemApp: Boolean
 ) {
-    val stableKey: String get() = "$packageName/$activityName"
+    val stableKey: String = "$packageName/$activityName"
+    val firstLetter: String = label.firstOrNull()?.uppercaseChar()?.toString() ?: "#"
 }
 
 /**
- * Offloads PackageManager queries to Dispatchers.IO so the home screen renders
- * its first frame immediately without blocking the UI thread.
+ * Offloads PackageManager queries & icon rasterization to Dispatchers.IO while exposing
+ * synchronous RAM cache reads so App Drawer / Home screens render in 0ms on cache hits.
  */
 class AppIndexRepository(private val context: Context) {
+
+    val iconCache: IconBitmapCache? =
+        (context.applicationContext as? GridLaunchApp)?.iconCache
 
     suspend fun loadInstalledAppsOnIo(): List<AppRecord> = withContext(Dispatchers.IO) {
         val pm = context.packageManager
@@ -55,13 +63,34 @@ class AppIndexRepository(private val context: Context) {
             .toList()
     }
 
-    suspend fun loadIconBitmap(app: AppRecord): Bitmap? = withContext(Dispatchers.IO) {
-        runCatching {
-            val component = ComponentName(app.packageName, app.activityName)
-            val drawable = context.packageManager.getActivityIcon(component)
-            val cache = (context.applicationContext as? GridLaunchApp)?.iconCache
-            cache?.getOrRender(app.stableKey, drawable)
-        }.getOrNull()
+    fun getCachedIcon(app: AppRecord): ImageBitmap? =
+        iconCache?.getCached(app.stableKey)
+
+    suspend fun loadIconBitmap(app: AppRecord): ImageBitmap? {
+        iconCache?.getCached(app.stableKey)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val component = ComponentName(app.packageName, app.activityName)
+                val drawable = context.packageManager.getActivityIcon(component)
+                iconCache?.getOrRender(app.stableKey, drawable)
+            }.getOrNull()
+        }
+    }
+
+    suspend fun prewarmIcons(apps: List<AppRecord>, limit: Int = 56) = withContext(Dispatchers.IO) {
+        val cache = iconCache ?: return@withContext
+        val pm = context.packageManager
+        val targetApps = apps.take(limit)
+        for ((index, app) in targetApps.withIndex()) {
+            if (cache.getCached(app.stableKey) == null) {
+                runCatching {
+                    val component = ComponentName(app.packageName, app.activityName)
+                    val drawable = pm.getActivityIcon(component)
+                    cache.getOrRender(app.stableKey, drawable)
+                }
+            }
+            if (index % 4 == 3) yield()
+        }
     }
 
     fun launchApp(app: AppRecord): Boolean {
