@@ -46,6 +46,6 @@ object SplitShadeGestures {
     }
 
     fun shouldSpringClosePanel(dragOffsetY: Float, panelHeightPx: Float): Boolean {
-        return dragOffsetY < -(panelHeightPx * 0.16f).coerceAtLeast(64f)
+        return dragOffsetY < -(panelHeightPx * 0.08f).coerceAtLeast(44f)
     }
 }

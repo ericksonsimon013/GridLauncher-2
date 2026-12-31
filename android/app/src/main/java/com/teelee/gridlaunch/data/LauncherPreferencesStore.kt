@@ -82,7 +82,10 @@ data class PersistedLauncherSettings(
     val voiceBubbleYFraction: Float = 0.44f,
     val voiceConfirmBeforeSend: Boolean = true,
     val hasCompletedFirstIconLaunch: Boolean = false,
-    val lastSyncedSystemWallpaperPreset: String = ""
+    val lastSyncedSystemWallpaperPreset: String = "",
+    val frozenPackages: Set<String> = emptySet(),
+    val vaultPinHint: String = "",
+    val showHomeBooster: Boolean = true
 )
 
 class LauncherPreferencesStore(private val context: Context) {
@@ -148,6 +151,9 @@ class LauncherPreferencesStore(private val context: Context) {
         val VOICE_CONFIRM_BEFORE_SEND = booleanPreferencesKey("voice_confirm_before_send")
         val FIRST_ICON_LAUNCH_DONE = booleanPreferencesKey("first_icon_launch_done")
         val LAST_SYNCED_SYSTEM_WALLPAPER = stringPreferencesKey("last_synced_system_wallpaper")
+        val FROZEN_PACKAGES = stringSetPreferencesKey("frozen_packages")
+        val VAULT_PIN_HINT = stringPreferencesKey("vault_pin_hint")
+        val SHOW_HOME_BOOSTER = booleanPreferencesKey("show_home_booster")
     }
 
     val settingsFlow: Flow<PersistedLauncherSettings> = context.gridLaunchStore.data.map { p ->
@@ -212,7 +218,10 @@ class LauncherPreferencesStore(private val context: Context) {
             voiceBubbleYFraction = (p[Keys.VOICE_BUBBLE_Y_FRACTION] ?: 0.44f).coerceIn(0.08f, 0.85f),
             voiceConfirmBeforeSend = p[Keys.VOICE_CONFIRM_BEFORE_SEND] ?: true,
             hasCompletedFirstIconLaunch = p[Keys.FIRST_ICON_LAUNCH_DONE] ?: false,
-            lastSyncedSystemWallpaperPreset = p[Keys.LAST_SYNCED_SYSTEM_WALLPAPER] ?: ""
+            lastSyncedSystemWallpaperPreset = p[Keys.LAST_SYNCED_SYSTEM_WALLPAPER] ?: "",
+            frozenPackages = p[Keys.FROZEN_PACKAGES] ?: emptySet(),
+            vaultPinHint = p[Keys.VAULT_PIN_HINT] ?: "",
+            showHomeBooster = p[Keys.SHOW_HOME_BOOSTER] ?: true
         )
     }
 
@@ -335,11 +344,29 @@ class LauncherPreferencesStore(private val context: Context) {
         }
     }
 
-    suspend fun saveVaultPin(saltHex: String, hashHex: String) {
+    suspend fun saveVaultPin(saltHex: String, hashHex: String, hint: String? = null) {
         context.gridLaunchStore.edit {
             it[Keys.VAULT_PIN_SALT] = saltHex
             it[Keys.VAULT_PIN_HASH] = hashHex
+            if (hint != null) {
+                it[Keys.VAULT_PIN_HINT] = hint.trim()
+            }
         }
+    }
+
+    suspend fun setVaultPinHint(hint: String) {
+        context.gridLaunchStore.edit { it[Keys.VAULT_PIN_HINT] = hint.trim() }
+    }
+
+    suspend fun setPackageFrozen(packageName: String, frozen: Boolean) {
+        context.gridLaunchStore.edit { prefs ->
+            val current = prefs[Keys.FROZEN_PACKAGES] ?: emptySet()
+            prefs[Keys.FROZEN_PACKAGES] = if (frozen) current + packageName else current - packageName
+        }
+    }
+
+    suspend fun setShowHomeBooster(show: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.SHOW_HOME_BOOSTER] = show }
     }
 
     suspend fun updateLockAppearance(
@@ -454,6 +481,11 @@ class LauncherPreferencesStore(private val context: Context) {
             if (config.has("lockShowClock")) prefs[Keys.LOCK_SHOW_CLOCK] = config.optBoolean("lockShowClock", true)
             config.optString("lockGreetingText").takeIf { it.isNotBlank() }?.let { prefs[Keys.LOCK_GREETING] = it }
             config.optString("lockBiometricLayout").takeIf { it.isNotBlank() }?.let { prefs[Keys.LOCK_BIO_LAYOUT] = it }
+            config.optJSONArray("frozenPackages")?.let { arr ->
+                prefs[Keys.FROZEN_PACKAGES] = List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }.toSet()
+            }
+            if (config.has("vaultPinHint")) prefs[Keys.VAULT_PIN_HINT] = config.optString("vaultPinHint", "")
+            if (config.has("showHomeBooster")) prefs[Keys.SHOW_HOME_BOOSTER] = config.optBoolean("showHomeBooster", true)
         }
     }
 

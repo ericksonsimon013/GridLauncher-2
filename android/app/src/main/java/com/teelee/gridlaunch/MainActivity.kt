@@ -50,7 +50,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
 import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
@@ -106,6 +108,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -126,6 +129,7 @@ import com.teelee.gridlaunch.os.WallpaperTarget
 import com.teelee.gridlaunch.theme.GridLaunchTheme
 import com.teelee.gridlaunch.theme.LocalGridLaunchTokens
 import com.teelee.gridlaunch.ui.AboutScreen
+import com.teelee.gridlaunch.ui.AppFreezerScreen
 import com.teelee.gridlaunch.ui.HiddenVaultScreen
 import com.teelee.gridlaunch.ui.LauncherSettingsScreen
 import com.teelee.gridlaunch.ui.PermissionExplanationDialog
@@ -425,6 +429,7 @@ private fun GridLaunchRoot(
             ActiveOverlay.HOME_MENU -> HomeLayoutBottomSheet(
                 isDefaultLauncher = state.isDefaultLauncher,
                 showStackedWidget = state.settings.showStackedWidget,
+                frozenCount = state.frozenApps.size,
                 onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) },
                 onWallpaper = {
                     viewModel.setOverlay(ActiveOverlay.NONE)
@@ -434,6 +439,7 @@ private fun GridLaunchRoot(
                     viewModel.toggleStackedWidget()
                     viewModel.setOverlay(ActiveOverlay.NONE)
                 },
+                onOpenFreezer = { viewModel.setOverlay(ActiveOverlay.FREEZER) },
                 onSettings = { viewModel.setOverlay(ActiveOverlay.SETTINGS) },
                 onSetDefault = {
                     viewModel.setOverlay(ActiveOverlay.NONE)
@@ -458,6 +464,11 @@ private fun GridLaunchRoot(
                 onBack = { viewModel.setOverlay(ActiveOverlay.NONE) }
             )
             ActiveOverlay.VAULT -> HiddenVaultScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = { viewModel.setOverlay(ActiveOverlay.NONE) }
+            )
+            ActiveOverlay.FREEZER -> AppFreezerScreen(
                 state = state,
                 viewModel = viewModel,
                 onBack = { viewModel.setOverlay(ActiveOverlay.NONE) }
@@ -590,6 +601,7 @@ private fun GridLaunchRoot(
         selectedAppForMenu?.let { app ->
             val isPinnedHome = state.homeGridApps.any { it.packageName == app.packageName }
             val isPinnedDock = state.dockApps.any { it.packageName == app.packageName }
+            val isFrozen = app.packageName in state.settings.frozenPackages
             AlertDialog(
                 onDismissRequest = { selectedAppForMenu = null },
                 title = { Text(app.label) },
@@ -615,6 +627,15 @@ private fun GridLaunchRoot(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(if (isPinnedDock) "Remove from Dock" else "Pin to Dock") }
+                        if (app.packageName != "com.teelee.gridlaunch") {
+                            TextButton(
+                                onClick = {
+                                    selectedAppForMenu = null
+                                    viewModel.toggleFreezeApp(app.packageName)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (isFrozen) "Unfreeze app" else "Freeze app (save RAM)") }
+                        }
                         state.effectiveFolders.forEach { folder ->
                             val inFolder = app.packageName in folder.packageNames
                             TextButton(
@@ -854,7 +875,7 @@ private fun HomeScreenContent(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Top Clock, Date & "Set default" pill
+        // Top Clock, Date, Phone Booster Pill & "Set default" pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -886,21 +907,70 @@ private fun HomeScreenContent(
                 )
             }
 
-            if (!state.isDefaultLauncher) {
-                val pillShape = RoundedCornerShape(14.dp)
-                Box(
-                    modifier = Modifier
-                        .clip(pillShape)
-                        .background(tokens.dockColor, pillShape)
-                        .border(1.dp, tokens.borderColor, pillShape)
-                        .clickable { onRequestDefaultHome() }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                ) {
-                    Text(
-                        "Set default",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = tokens.onScrimColor
-                    )
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (state.settings.showHomeBooster) {
+                    val boosterShape = RoundedCornerShape(14.dp)
+                    val isFeedback = state.boostStatusBanner != null
+                    Row(
+                        modifier = Modifier
+                            .clip(boosterShape)
+                            .background(
+                                if (isFeedback) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+                                else dockColorWithOpacity,
+                                boosterShape
+                            )
+                            .border(
+                                1.dp,
+                                if (isFeedback) MaterialTheme.colorScheme.primary else tokens.borderColor,
+                                boosterShape
+                            )
+                            .combinedClickable(
+                                onClick = { viewModel.boostPhoneNow() },
+                                onLongClick = { viewModel.setOverlay(ActiveOverlay.FREEZER) }
+                            )
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Bolt,
+                            contentDescription = "Boost phone",
+                            tint = if (isFeedback) Color(0xFF34D399) else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = when {
+                                state.boostStatusBanner != null -> state.boostStatusBanner
+                                state.ramSnapshot.totalMb > 0 -> "Boost · ${state.ramSnapshot.usedPercent}% RAM"
+                                else -> "Boost RAM"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.onScrimColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (!state.isDefaultLauncher) {
+                    val pillShape = RoundedCornerShape(14.dp)
+                    Box(
+                        modifier = Modifier
+                            .clip(pillShape)
+                            .background(tokens.dockColor, pillShape)
+                            .border(1.dp, tokens.borderColor, pillShape)
+                            .clickable { onRequestDefaultHome() }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            "Set default",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.onScrimColor
+                        )
+                    }
                 }
             }
         }
@@ -1247,7 +1317,7 @@ private fun HomeScreenContent(
                 }
             }
 
-            // Bottom Hint Bar matching Web Preview
+            // Bottom Hint Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1255,12 +1325,20 @@ private fun HomeScreenContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    "Controls",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.72f),
-                    modifier = Modifier.clickable { viewModel.setActivePanel(SplitPanelTarget.CONTROLS) }
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Controls",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.clickable { viewModel.setActivePanel(SplitPanelTarget.CONTROLS) }
+                    )
+                    Text(
+                        "Freezer",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.clickable { viewModel.setOverlay(ActiveOverlay.FREEZER) }
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .width(34.dp)
@@ -1269,7 +1347,7 @@ private fun HomeScreenContent(
                         .background(Color.White.copy(alpha = 0.75f))
                         .clickable { viewModel.setOverlay(ActiveOverlay.DRAWER) }
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "Drawer",
                         style = MaterialTheme.typography.labelSmall,
@@ -1360,9 +1438,11 @@ private fun HomeFolderTile(
 private fun HomeLayoutBottomSheet(
     isDefaultLauncher: Boolean,
     showStackedWidget: Boolean,
+    frozenCount: Int,
     onDismiss: () -> Unit,
     onWallpaper: () -> Unit,
     onToggleWidget: () -> Unit,
+    onOpenFreezer: () -> Unit,
     onSettings: () -> Unit,
     onSetDefault: () -> Unit
 ) {
@@ -1441,19 +1521,34 @@ private fun HomeLayoutBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     HomeSheetTile(
+                        icon = Icons.Rounded.AcUnit,
+                        label = if (frozenCount > 0) "Freezer ($frozenCount)" else "App Freezer",
+                        highlighted = false,
+                        onClick = onOpenFreezer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HomeSheetTile(
                         icon = Icons.Rounded.Settings,
                         label = "Launcher settings",
                         highlighted = false,
                         onClick = onSettings,
                         modifier = Modifier.weight(1f)
                     )
-                    HomeSheetTile(
-                        icon = Icons.Rounded.Check,
-                        label = if (isDefaultLauncher) "Default active" else "Set as default",
-                        highlighted = !isDefaultLauncher,
-                        onClick = onSetDefault,
-                        modifier = Modifier.weight(1f)
-                    )
+                }
+
+                if (!isDefaultLauncher) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HomeSheetTile(
+                            icon = Icons.Rounded.Check,
+                            label = "Set as default",
+                            highlighted = true,
+                            onClick = onSetDefault,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(4.dp))
@@ -1523,32 +1618,51 @@ private fun AppDrawerOverlay(
     }
 
     var dragDownY by remember { mutableFloatStateOf(0f) }
+    var overscrollDownY by remember { mutableFloatStateOf(0f) }
     var overscrollUpY by remember { mutableFloatStateOf(0f) }
     var bottomSwipeUpY by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(gridState.isScrollInProgress) {
         if (!gridState.isScrollInProgress) {
+            overscrollDownY = 0f
             overscrollUpY = 0f
         }
     }
 
-    val swipeUpHomeNestedScroll = remember(gridState) {
+    val swipeDrawerNestedScroll = remember(gridState) {
         object : NestedScrollConnection {
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
-                if (available.y < 0f && consumed.y == 0f && !gridState.canScrollForward) {
+                // Swipe DOWN when already at the top of the app drawer -> dismiss drawer
+                if (available.y > 0f && consumed.y == 0f && !gridState.canScrollBackward) {
+                    overscrollDownY += available.y
+                    if (overscrollDownY > 70f) {
+                        overscrollDownY = 0f
+                        onClose()
+                    }
+                } else if (available.y < 0f && consumed.y == 0f && !gridState.canScrollForward) {
                     overscrollUpY += available.y
                     if (overscrollUpY < -110f) {
                         overscrollUpY = 0f
                         onClose()
                     }
-                } else if (available.y > 0f || consumed.y != 0f) {
+                } else if (consumed.y != 0f) {
+                    overscrollDownY = 0f
                     overscrollUpY = 0f
                 }
                 return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (available.y > 420f && consumed.y == 0f && !gridState.canScrollBackward) {
+                    onClose()
+                }
+                overscrollDownY = 0f
+                overscrollUpY = 0f
+                return Velocity.Zero
             }
         }
     }
@@ -1568,36 +1682,46 @@ private fun AppDrawerOverlay(
             .navigationBarsPadding()
             .padding(top = 8.dp, start = 14.dp, end = 6.dp, bottom = 6.dp)
     ) {
-        // Top Drag Handle (swipe down here to close drawer)
-        Box(
+        // Header wrapper: swiping down anywhere above the app grid closes the drawer
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onVerticalDrag = { _, dragAmount ->
-                            dragDownY += dragAmount
-                            if (dragDownY > 90f) {
+                            if (dragAmount > 0f) {
+                                dragDownY += dragAmount
+                                if (dragDownY > 65f) {
+                                    dragDownY = 0f
+                                    onClose()
+                                }
+                            } else {
                                 dragDownY = 0f
-                                onClose()
                             }
                         },
                         onDragEnd = { dragDownY = 0f },
                         onDragCancel = { dragDownY = 0f }
                     )
                 }
-                .padding(bottom = 10.dp),
-            contentAlignment = Alignment.Center
         ) {
+            // Top Drag Handle
             Box(
                 modifier = Modifier
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(tokens.borderColor)
-            )
-        }
+                    .fillMaxWidth()
+                    .clickable(onClick = onClose)
+                    .padding(bottom = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(tokens.borderColor)
+                )
+            }
 
-        // Fast Lightweight Search Bar + New Folder Button (NO vault lock icon in top right)
+            // Fast Lightweight Search Bar + New Folder Button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1799,6 +1923,8 @@ private fun AppDrawerOverlay(
 
         Spacer(Modifier.height(10.dp))
 
+        } // end header swipe-down wrapper
+
         // Main Drawer Content + Right-Edge A-Z Fast Scroller
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyVerticalGrid(
@@ -1807,7 +1933,7 @@ private fun AppDrawerOverlay(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .nestedScroll(swipeUpHomeNestedScroll),
+                    .nestedScroll(swipeDrawerNestedScroll),
                 verticalArrangement = Arrangement.spacedBy((state.settings.iconPaddingPx + 4).dp),
                 horizontalArrangement = Arrangement.spacedBy(state.settings.iconPaddingPx.coerceAtMost(14).dp),
                 contentPadding = PaddingValues(bottom = 20.dp)
@@ -2012,7 +2138,7 @@ private fun AppDrawerOverlay(
                     .background(tokens.onScrimColor.copy(alpha = 0.55f))
             )
             Text(
-                "Swipe up to go Home",
+                "Swipe down at top to close",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = tokens.secondaryTextColor
             )

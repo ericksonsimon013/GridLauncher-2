@@ -21,6 +21,7 @@ import com.teelee.gridlaunch.data.DrawerFolder
 import com.teelee.gridlaunch.data.LauncherPreferencesStore
 import com.teelee.gridlaunch.data.PersistedLauncherSettings
 import com.teelee.gridlaunch.os.ActiveNotificationItem
+import com.teelee.gridlaunch.os.AppFreezerManager
 import com.teelee.gridlaunch.os.BadgeSnapshot
 import com.teelee.gridlaunch.os.BatterySaverMonitor
 import com.teelee.gridlaunch.os.ControlPanelManager
@@ -32,6 +33,7 @@ import com.teelee.gridlaunch.os.GridLockAccessibilityService
 import com.teelee.gridlaunch.os.GridNotificationListener
 import com.teelee.gridlaunch.os.LauncherPermissionsManager
 import com.teelee.gridlaunch.os.PermissionChecklistStatus
+import com.teelee.gridlaunch.os.RamSnapshot
 import com.teelee.gridlaunch.os.VoiceActivationService
 import com.teelee.gridlaunch.os.WallpaperCatalog
 import com.teelee.gridlaunch.os.WallpaperSetterManager
@@ -41,6 +43,7 @@ import com.teelee.gridlaunch.theme.ThemeMode
 import com.teelee.gridlaunch.ui.SplitPanelTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,6 +60,7 @@ enum class ActiveOverlay {
     DRAWER,
     SETTINGS,
     VAULT,
+    FREEZER,
     ABOUT,
     HOME_MENU,
     VOICE_ONBOARDING,
@@ -93,6 +97,9 @@ data class LauncherUiState(
     val toastMessage: String? = null,
     val isVaultUnlocked: Boolean = false,
     val activeStackLayer: Int = 0,
+    val ramSnapshot: RamSnapshot = RamSnapshot(),
+    val isBoostingRam: Boolean = false,
+    val boostStatusBanner: String? = null,
     // Precomputed memoized slices so Compose never filters/sorts lists per frame
     val appsByPackage: Map<String, AppRecord> = emptyMap(),
     val nonHiddenApps: List<AppRecord> = emptyList(),
@@ -102,6 +109,7 @@ data class LauncherUiState(
     val drawerActiveLetters: Set<String> = emptySet(),
     val drawerLetterIndex: Map<String, Int> = emptyMap(),
     val hiddenApps: List<AppRecord> = emptyList(),
+    val frozenApps: List<AppRecord> = emptyList(),
     val dockApps: List<AppRecord> = emptyList(),
     val homeGridApps: List<AppRecord> = emptyList(),
     val homePageTwoApps: List<AppRecord> = emptyList(),
@@ -156,6 +164,9 @@ private fun LauncherUiState.recomputeAppSlices(): LauncherUiState {
         }
     }
 
+    val frozenSet = settings.frozenPackages
+    val frozenList = if (frozenSet.isEmpty()) emptyList() else nonHidden.filter { it.packageName in frozenSet }
+
     return copy(
         appsByPackage = byPkg,
         nonHiddenApps = nonHidden,
@@ -165,6 +176,7 @@ private fun LauncherUiState.recomputeAppSlices(): LauncherUiState {
         drawerActiveLetters = activeLetters,
         drawerLetterIndex = letterIndex,
         hiddenApps = hidden,
+        frozenApps = frozenList,
         dockApps = computedDock,
         homeGridApps = computedHome,
         homePageTwoApps = pageTwo,
@@ -426,12 +438,17 @@ class LauncherViewModel(
                 currentSettings.respectBatterySaver
             )
 
+            val ramSnap = withContext(Dispatchers.Default) {
+                AppFreezerManager.readRamSnapshot(appContext)
+            }
+
             _uiState.update { current ->
                 current.copy(
                     controlPanelState = panelState,
                     hasNotificationListenerAccess = checklist.notificationAccessGranted,
                     permissionChecklist = checklist,
                     isDefaultLauncher = defaultHome,
+                    ramSnapshot = ramSnap,
                     activeOverlay = if (shouldAutoOpenOnboarding) ActiveOverlay.VOICE_ONBOARDING else current.activeOverlay
                 )
             }
@@ -442,6 +459,10 @@ class LauncherViewModel(
         if (app.packageName == appContext.packageName) {
             onGridLaunchIconTapped(fromExternalLauncherIntent = false)
             return
+        }
+        if (app.packageName in _uiState.value.settings.frozenPackages) {
+            viewModelScope.launch { preferencesStore.setPackageFrozen(app.packageName, false) }
+            showToast("Unfroze & opening ${app.label}")
         }
         if (!appIndexRepository.launchApp(app)) {
             showToast("Unable to open ${app.label}")
@@ -958,6 +979,9 @@ class LauncherViewModel(
             put("lockShowClock", s.lockShowClock)
             put("lockGreetingText", s.lockGreetingText)
             put("lockBiometricLayout", s.lockBiometricLayout)
+            put("vaultPinHint", s.vaultPinHint)
+            put("showHomeBooster", s.showHomeBooster)
+            put("frozenPackages", JSONArray(s.frozenPackages.toList()))
             put("homePackages", s.homePackages.joinToString(","))
             put("dockPackages", s.dockPackages.joinToString(","))
             put("hiddenPackages", JSONArray(s.hiddenPackages.toList()))
@@ -974,6 +998,113 @@ class LauncherViewModel(
             put("voiceConfirmBeforeSend", s.voiceConfirmBeforeSend)
         }
         return BackupManager.buildHeader(config)
+    }
+
+    fun refreshRamSnapshot() {
+        viewModelScope.launch {
+            val snap = withContext(Dispatchers.Default) { AppFreezerManager.readRamSnapshot(appContext) }
+            _uiState.update { it.copy(ramSnapshot = snap) }
+        }
+    }
+
+    fun toggleFreezeApp(packageName: String) {
+        if (packageName == appContext.packageName) return
+        val currentlyFrozen = packageName in _uiState.value.settings.frozenPackages
+        val nextFrozen = !currentlyFrozen
+        viewModelScope.launch {
+            preferencesStore.setPackageFrozen(packageName, nextFrozen)
+            if (nextFrozen) {
+                withContext(Dispatchers.IO) {
+                    AppFreezerManager.killSingleBackgroundPackage(appContext, packageName)
+                }
+                refreshRamSnapshot()
+                showToast("App frozen · Background RAM stopped")
+            } else {
+                showToast("App unfrozen")
+            }
+        }
+    }
+
+    fun deepFreezeApp(packageName: String) {
+        if (packageName == appContext.packageName) return
+        viewModelScope.launch {
+            preferencesStore.setPackageFrozen(packageName, true)
+            withContext(Dispatchers.IO) {
+                AppFreezerManager.killSingleBackgroundPackage(appContext, packageName)
+            }
+            val startedAuto = GridLockAccessibilityService.triggerDeepFreeze(appContext, packageName)
+            if (!startedAuto) {
+                AppFreezerManager.openAppInfoForFreeze(appContext, packageName)
+                showToast("Tap 'Force stop' to deep-freeze this app")
+            } else {
+                showToast("Deep freezing app...")
+            }
+        }
+    }
+
+    fun freezeAllSelectedOrBoost() {
+        val frozen = _uiState.value.settings.frozenPackages
+        if (frozen.isEmpty()) {
+            boostPhoneNow()
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBoostingRam = true) }
+            val result = AppFreezerManager.boostDeviceMemory(
+                context = appContext,
+                frozenPackages = frozen,
+                installedPackages = emptyList(),
+                lowEndMode = _uiState.value.settings.lowEndPerformanceMode
+            )
+            val banner = if (result.freedMb > 0) {
+                "Froze ${frozen.size} · +${result.freedMb} MB freed"
+            } else {
+                "Froze ${frozen.size} · ${result.afterSnapshot.availableMb} MB free"
+            }
+            _uiState.update {
+                it.copy(
+                    isBoostingRam = false,
+                    ramSnapshot = result.afterSnapshot,
+                    boostStatusBanner = banner
+                )
+            }
+            showToast(banner)
+            delay(2800L)
+            _uiState.update { if (it.boostStatusBanner == banner) it.copy(boostStatusBanner = null) else it }
+        }
+    }
+
+    fun boostPhoneNow() {
+        if (_uiState.value.isBoostingRam) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBoostingRam = true, boostStatusBanner = "Boosting RAM...") }
+            val snapState = _uiState.value
+            val result = AppFreezerManager.boostDeviceMemory(
+                context = appContext,
+                frozenPackages = snapState.settings.frozenPackages,
+                installedPackages = snapState.allApps.map { it.packageName },
+                lowEndMode = snapState.settings.lowEndPerformanceMode
+            )
+            val banner = if (result.freedMb > 0) {
+                "+${result.freedMb} MB freed · ${result.afterSnapshot.availableMb} MB free"
+            } else {
+                "Boosted · ${result.afterSnapshot.availableMb} MB free"
+            }
+            _uiState.update {
+                it.copy(
+                    isBoostingRam = false,
+                    ramSnapshot = result.afterSnapshot,
+                    boostStatusBanner = banner
+                )
+            }
+            showToast("Phone boosted: ${result.afterSnapshot.availableMb} MB free RAM")
+            delay(2800L)
+            _uiState.update { if (it.boostStatusBanner == banner) it.copy(boostStatusBanner = null) else it }
+        }
+    }
+
+    fun setShowHomeBooster(show: Boolean) {
+        viewModelScope.launch { preferencesStore.setShowHomeBooster(show) }
     }
 
     fun openVoiceOnboardingChecklist() {
@@ -1089,17 +1220,24 @@ class LauncherViewModel(
         _uiState.update { it.copy(isVaultUnlocked = true) }
     }
 
-    fun updateVaultPin(newPin: String, confirmPin: String): Boolean {
+    fun updateVaultPin(newPin: String, confirmPin: String, hint: String? = null): Boolean {
         if (newPin.length != 4 || newPin != confirmPin) {
             showToast("PINs must be 4 matching digits")
             return false
         }
         val (saltHex, hashHex) = KeystoreLockManager.hashPinToHex(newPin)
         viewModelScope.launch {
-            preferencesStore.saveVaultPin(saltHex, hashHex)
+            preferencesStore.saveVaultPin(saltHex, hashHex, hint)
             showToast("Vault PIN updated")
         }
         return true
+    }
+
+    fun updateVaultPinHint(hint: String) {
+        viewModelScope.launch {
+            preferencesStore.setVaultPinHint(hint)
+            showToast("PIN hint saved")
+        }
     }
 
     fun updateLockAppearance(

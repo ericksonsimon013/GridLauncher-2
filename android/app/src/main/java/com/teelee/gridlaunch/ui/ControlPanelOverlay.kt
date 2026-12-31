@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,11 +90,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.teelee.gridlaunch.os.ActiveNotificationItem
 import com.teelee.gridlaunch.os.ControlTileSpec
 import com.teelee.gridlaunch.os.GridNotificationListener
@@ -110,18 +117,58 @@ fun SplitPanelOverlay(
 ) {
     val tokens = LocalGridLaunchTokens.current
     var dragAccumY by remember { mutableFloatStateOf(0f) }
+    var nestedOverscrollUpY by remember { mutableFloatStateOf(0f) }
+
+    val dismissPanel: () -> Unit = {
+        dragAccumY = 0f
+        nestedOverscrollUpY = 0f
+        viewModel.setActivePanel(SplitPanelTarget.NONE)
+    }
+
+    val swipeUpCloseNestedScroll = remember(state.activePanel) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (available.y < 0f && consumed.y == 0f) {
+                    nestedOverscrollUpY += available.y
+                    if (nestedOverscrollUpY < -52f) {
+                        dismissPanel()
+                    }
+                } else if (available.y > 0f || consumed.y != 0f) {
+                    nestedOverscrollUpY = 0f
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (available.y < -450f && consumed.y == 0f) {
+                    dismissPanel()
+                }
+                nestedOverscrollUpY = 0f
+                return Velocity.Zero
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(tokens.scrimColor)
+            .background(tokens.scrimColor.copy(alpha = 0.84f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = dismissPanel
+            )
+            .nestedScroll(swipeUpCloseNestedScroll)
             .pointerInput(state.activePanel) {
                 detectVerticalDragGestures(
                     onVerticalDrag = { _, dragAmount ->
                         dragAccumY += dragAmount
                         if (SplitShadeGestures.shouldSpringClosePanel(dragAccumY, size.height.toFloat())) {
-                            dragAccumY = 0f
-                            viewModel.setActivePanel(SplitPanelTarget.NONE)
+                            dismissPanel()
                         }
                     },
                     onDragEnd = { dragAccumY = 0f },
@@ -131,19 +178,51 @@ fun SplitPanelOverlay(
             .statusBarsPadding()
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
-        when (state.activePanel) {
-            SplitPanelTarget.NOTIFICATIONS -> NotificationPanelContent(
-                state = state,
-                viewModel = viewModel
-            )
-            SplitPanelTarget.CONTROLS -> {
-                if (state.isEditingControlPanel) {
-                    ControlPanelEditContent(state = state, viewModel = viewModel)
-                } else {
-                    ControlPanelContent(state = state, viewModel = viewModel)
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (state.activePanel) {
+                    SplitPanelTarget.NOTIFICATIONS -> NotificationPanelContent(
+                        state = state,
+                        viewModel = viewModel,
+                        onDismissPanel = dismissPanel
+                    )
+                    SplitPanelTarget.CONTROLS -> {
+                        if (state.isEditingControlPanel) {
+                            ControlPanelEditContent(state = state, viewModel = viewModel)
+                        } else {
+                            ControlPanelContent(state = state, viewModel = viewModel)
+                        }
+                    }
+                    else -> Unit
                 }
             }
-            else -> Unit
+
+            // Bottom drag handle & translucent tap-to-close footer
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = dismissPanel
+                    )
+                    .padding(top = 6.dp, bottom = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(42.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(tokens.onScrimColor.copy(alpha = 0.45f))
+                )
+                Text(
+                    "Swipe up or tap empty area to close",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = tokens.secondaryTextColor
+                )
+            }
         }
     }
 }
@@ -151,7 +230,8 @@ fun SplitPanelOverlay(
 @Composable
 private fun NotificationPanelContent(
     state: LauncherUiState,
-    viewModel: LauncherViewModel
+    viewModel: LauncherViewModel,
+    onDismissPanel: () -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
     val grouped = remember(state.notifications) {
@@ -160,7 +240,13 @@ private fun NotificationPanelContent(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -193,7 +279,7 @@ private fun NotificationPanelContent(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
-                IconButton(onClick = { viewModel.setActivePanel(SplitPanelTarget.NONE) }) {
+                IconButton(onClick = onDismissPanel) {
                     Icon(Icons.Rounded.Close, contentDescription = "Close", tint = tokens.onScrimColor)
                 }
             }
@@ -205,7 +291,13 @@ private fun NotificationPanelContent(
             Surface(
                 color = tokens.cardColor,
                 shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -230,11 +322,26 @@ private fun NotificationPanelContent(
                     }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismissPanel
+                    )
+            )
         } else if (grouped.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismissPanel
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -348,7 +455,13 @@ private fun ControlPanelContent(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -398,7 +511,13 @@ private fun ControlPanelContent(
         Surface(
             color = tokens.cardColor,
             shape = RoundedCornerShape(20.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 SliderRow(
@@ -428,7 +547,13 @@ private fun ControlPanelContent(
         Surface(
             color = tokens.cardColor,
             shape = RoundedCornerShape(18.dp),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
         ) {
             Row(
                 modifier = Modifier

@@ -3,6 +3,7 @@ package com.teelee.gridlaunch.os
 import android.accessibilityservice.AccessibilityService
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -10,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -144,7 +146,33 @@ class GridLockAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // On-demand node inspection runs only when user invokes a voice screen command.
+        handlePendingDeepFreezeEvent(event)
+    }
+
+    private fun handlePendingDeepFreezeEvent(event: AccessibilityEvent?) {
+        val deadline = pendingFreezeDeadlineMs
+        if (deadline == 0L || SystemClock.uptimeMillis() > deadline) {
+            pendingFreezeStep = 0
+            pendingFreezeDeadlineMs = 0L
+            return
+        }
+        val pkg = event?.packageName?.toString().orEmpty()
+        if (pkg != "com.android.settings") return
+
+        when (pendingFreezeStep) {
+            1 -> {
+                if (clickNodeByQueries(listOf("force stop", "stop"))) {
+                    pendingFreezeStep = 2
+                }
+            }
+            2 -> {
+                if (clickNodeByQueries(listOf("ok", "force stop"))) {
+                    pendingFreezeStep = 0
+                    pendingFreezeDeadlineMs = 0L
+                    mainHandler.postDelayed({ performGlobalAction(GLOBAL_ACTION_BACK) }, 240L)
+                }
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -690,7 +718,31 @@ class GridLockAccessibilityService : AccessibilityService() {
         @Volatile
         private var instance: GridLockAccessibilityService? = null
 
+        @Volatile
+        private var pendingFreezeDeadlineMs: Long = 0L
+
+        @Volatile
+        private var pendingFreezeStep: Int = 0
+
         fun isEnabled(): Boolean = instance != null
+
+        fun triggerDeepFreeze(context: Context, packageName: String): Boolean {
+            if (instance == null) return false
+            pendingFreezeStep = 1
+            pendingFreezeDeadlineMs = SystemClock.uptimeMillis() + 5_500L
+            val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.fromParts("package", packageName, null)
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrElse {
+                pendingFreezeStep = 0
+                pendingFreezeDeadlineMs = 0L
+                false
+            }
+        }
 
         fun showBubbleIfAllowed() {
             val svc = instance ?: return

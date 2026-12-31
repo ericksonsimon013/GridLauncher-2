@@ -94,6 +94,7 @@ fun HiddenVaultScreen(
     var pinError by remember { mutableStateOf<String?>(null) }
     var showHideAppsPicker by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
+    var showForgotPinDialog by remember { mutableStateOf(false) }
     var selectedHiddenApp by remember { mutableStateOf<AppRecord?>(null) }
 
     val settings = state.settings
@@ -295,7 +296,7 @@ fun HiddenVaultScreen(
                 }
 
                 if (settings.lockBiometricLayout == "bottom") {
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
                     TextButton(onClick = {
                         if (activity != null && KeystoreLockManager.canUseBiometrics(activity)) {
                             KeystoreLockManager.promptBiometric(
@@ -309,6 +310,15 @@ fun HiddenVaultScreen(
                         Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = accent)
                         Text(" Use Fingerprint / Device Lock", color = accent)
                     }
+                }
+
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = { showForgotPinDialog = true }) {
+                    Text(
+                        "Forgot PIN?",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.secondaryTextColor
+                    )
                 }
             }
         } else {
@@ -434,11 +444,81 @@ fun HiddenVaultScreen(
         )
     }
 
-    // Change PIN with confirmation inside Vault
+    // Forgot PIN recovery dialog: displays saved hint + lets user reset PIN via device lock / fingerprint
+    if (showForgotPinDialog) {
+        val hasSavedHint = settings.vaultPinHint.isNotBlank()
+        AlertDialog(
+            onDismissRequest = { showForgotPinDialog = false },
+            title = { Text("Forgot Vault PIN") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        color = tokens.cardColor,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Your Saved Hint",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                if (hasSavedHint) settings.vaultPinHint else "No hint saved yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tokens.onScrimColor
+                            )
+                        }
+                    }
+                    Text(
+                        if (settings.vaultPinHashHex.isBlank()) {
+                            "Default PIN is 0000. Verify your phone's fingerprint or screen lock below to set a custom PIN and hint."
+                        } else {
+                            "Still locked out? Verify your phone's fingerprint or screen lock to reset your Vault PIN."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.secondaryTextColor
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showForgotPinDialog = false
+                    if (activity != null && KeystoreLockManager.canUseBiometrics(activity)) {
+                        KeystoreLockManager.promptBiometric(
+                            activity = activity,
+                            title = "Verify Device Lock to Reset PIN",
+                            onSuccess = {
+                                viewModel.unlockVaultViaBiometric()
+                                showChangePinDialog = true
+                            },
+                            onError = { pinError = it }
+                        )
+                    } else if (settings.vaultPinHashHex.isBlank()) {
+                        viewModel.unlockVaultViaBiometric()
+                        showChangePinDialog = true
+                    } else {
+                        pinError = "Enable a phone screen lock to reset PIN via biometrics"
+                    }
+                }) {
+                    Text("Reset via Device Lock")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForgotPinDialog = false }) { Text("Close") }
+            }
+        )
+    }
+
+    // Change PIN with confirmation & recovery hint inside Vault
     if (showChangePinDialog) {
         ChangeVaultPinDialog(
-            onConfirmSave = { newPin, confirmPin ->
-                if (viewModel.updateVaultPin(newPin, confirmPin)) {
+            initialHint = settings.vaultPinHint,
+            onConfirmSave = { newPin, confirmPin, hint ->
+                if (viewModel.updateVaultPin(newPin, confirmPin, hint)) {
                     showChangePinDialog = false
                 }
             },
@@ -654,11 +734,13 @@ private fun HideAppsPickerDialog(
 
 @Composable
 private fun ChangeVaultPinDialog(
-    onConfirmSave: (String, String) -> Unit,
+    initialHint: String = "",
+    onConfirmSave: (String, String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var newPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
+    var pinHint by remember(initialHint) { mutableStateOf(initialHint) }
     val mismatch = confirmPin.isNotEmpty() && newPin != confirmPin
     val canSave = newPin.length == 4 && newPin == confirmPin
 
@@ -685,11 +767,18 @@ private fun ChangeVaultPinDialog(
                     } else null,
                     singleLine = true
                 )
+                OutlinedTextField(
+                    value = pinHint,
+                    onValueChange = { if (it.length <= 60) pinHint = it },
+                    label = { Text("PIN Hint (for Forgot PIN)") },
+                    placeholder = { Text("e.g. Last 4 of old number") },
+                    singleLine = true
+                )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirmSave(newPin, confirmPin) },
+                onClick = { onConfirmSave(newPin, confirmPin, pinHint) },
                 enabled = canSave
             ) { Text("Save PIN") }
         },
