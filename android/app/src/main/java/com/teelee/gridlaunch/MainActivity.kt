@@ -115,8 +115,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.teelee.gridlaunch.data.AppIndexRepository
 import com.teelee.gridlaunch.data.AppRecord
 import com.teelee.gridlaunch.data.DrawerFolder
+import com.teelee.gridlaunch.os.GridLockAccessibilityService
 import com.teelee.gridlaunch.os.LauncherPermissionsManager
 import com.teelee.gridlaunch.os.SearchUtils
+import com.teelee.gridlaunch.os.VoiceCommandEngine
 import com.teelee.gridlaunch.os.WallpaperCatalog
 import com.teelee.gridlaunch.os.WallpaperTarget
 import com.teelee.gridlaunch.theme.GridLaunchTheme
@@ -125,8 +127,11 @@ import com.teelee.gridlaunch.ui.AboutScreen
 import com.teelee.gridlaunch.ui.HiddenVaultScreen
 import com.teelee.gridlaunch.ui.LauncherSettingsScreen
 import com.teelee.gridlaunch.ui.PermissionExplanationDialog
+import com.teelee.gridlaunch.ui.PermissionOnboardingChecklistScreen
 import com.teelee.gridlaunch.ui.SplitPanelOverlay
 import com.teelee.gridlaunch.ui.SplitPanelTarget
+import com.teelee.gridlaunch.ui.VoiceFeedbackPillBanner
+import com.teelee.gridlaunch.ui.VoiceSetupWizardScreen
 import com.teelee.gridlaunch.ui.homeBlankSpaceGestures
 import com.teelee.gridlaunch.ui.windowVerticalDragGestures
 import com.teelee.gridlaunch.viewmodel.ActiveOverlay
@@ -159,6 +164,10 @@ class MainActivity : FragmentActivity() {
             launcherViewModel = vm
             val state by vm.uiState.collectAsStateWithLifecycle()
 
+            LaunchedEffect(Unit) {
+                handleVoiceRouteIntent(intent, vm)
+            }
+
             var pendingWallpaperTarget by remember { mutableStateOf<WallpaperTarget?>(null) }
             val wallpaperPicker = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
@@ -184,6 +193,25 @@ class MainActivity : FragmentActivity() {
                         wallpaperPicker.launch(arrayOf("image/*"))
                     }
                 )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launcherViewModel?.let { handleVoiceRouteIntent(intent, it) }
+    }
+
+    private fun handleVoiceRouteIntent(intent: Intent?, vm: LauncherViewModel) {
+        when (intent?.getStringExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE)) {
+            "voice_setup" -> {
+                intent.removeExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE)
+                vm.openVoiceSetupWizard()
+            }
+            "voice_onboarding" -> {
+                intent.removeExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE)
+                vm.openVoiceOnboardingChecklist()
             }
         }
     }
@@ -495,6 +523,18 @@ private fun GridLaunchRoot(
             ActiveOverlay.ABOUT -> AboutScreen(
                 onBack = { viewModel.setOverlay(ActiveOverlay.NONE) }
             )
+            ActiveOverlay.VOICE_ONBOARDING -> PermissionOnboardingChecklistScreen(
+                state = state,
+                viewModel = viewModel,
+                onOpenVoiceSetup = { viewModel.openVoiceSetupWizard() },
+                onSkip = { viewModel.setOverlay(ActiveOverlay.NONE) }
+            )
+            ActiveOverlay.VOICE_SETUP -> VoiceSetupWizardScreen(
+                state = state,
+                viewModel = viewModel,
+                onOpenPermissionsChecklist = { viewModel.openVoiceOnboardingChecklist() },
+                onBack = { viewModel.setOverlay(ActiveOverlay.SETTINGS) }
+            )
             ActiveOverlay.NONE -> Unit
         }
 
@@ -673,7 +713,19 @@ private fun GridLaunchRoot(
             onConfirm = { viewModel.confirmPermissionPrompt(it) }
         )
 
-        // 9. Lightweight Toast/Snackbar
+        // 9. Compact Voice Feedback Pill (used when Accessibility Service overlay is disabled)
+        val voiceOverlayUi by VoiceCommandEngine.overlayState.collectAsStateWithLifecycle()
+        if (!GridLockAccessibilityService.isEnabled()) {
+            VoiceFeedbackPillBanner(
+                uiState = voiceOverlayUi,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 18.dp)
+            )
+        }
+
+        // 10. Lightweight Toast/Snackbar
         state.toastMessage?.let { msg ->
             Snackbar(
                 modifier = Modifier

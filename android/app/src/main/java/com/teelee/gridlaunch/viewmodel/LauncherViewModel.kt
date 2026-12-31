@@ -29,6 +29,8 @@ import com.teelee.gridlaunch.os.ControlTileSpec
 import com.teelee.gridlaunch.os.GridLockAccessibilityService
 import com.teelee.gridlaunch.os.GridNotificationListener
 import com.teelee.gridlaunch.os.LauncherPermissionsManager
+import com.teelee.gridlaunch.os.PermissionChecklistStatus
+import com.teelee.gridlaunch.os.VoiceActivationService
 import com.teelee.gridlaunch.os.WallpaperCatalog
 import com.teelee.gridlaunch.os.WallpaperSetterManager
 import com.teelee.gridlaunch.os.WallpaperTarget
@@ -40,13 +42,23 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class ActiveOverlay { NONE, DRAWER, SETTINGS, VAULT, ABOUT, HOME_MENU }
+enum class ActiveOverlay {
+    NONE,
+    DRAWER,
+    SETTINGS,
+    VAULT,
+    ABOUT,
+    HOME_MENU,
+    VOICE_ONBOARDING,
+    VOICE_SETUP
+}
 
 enum class PendingPermissionPrompt {
     NONE,
@@ -72,6 +84,7 @@ data class LauncherUiState(
     val notifications: List<ActiveNotificationItem> = emptyList(),
     val badges: Map<String, BadgeSnapshot> = emptyMap(),
     val hasNotificationListenerAccess: Boolean = false,
+    val permissionChecklist: PermissionChecklistStatus = PermissionChecklistStatus(),
     val pendingPermissionPrompt: PendingPermissionPrompt = PendingPermissionPrompt.NONE,
     val toastMessage: String? = null,
     val isVaultUnlocked: Boolean = false,
@@ -340,18 +353,31 @@ class LauncherViewModel(
 
     fun syncSystemStates() {
         viewModelScope.launch {
-            val (panelState, notifAccess, defaultHome) = withContext(Dispatchers.Default) {
+            val (panelState, checklist, defaultHome) = withContext(Dispatchers.Default) {
                 Triple(
                     controlPanelManager.readCurrentState(),
-                    GridNotificationListener.isEnabled(appContext),
+                    LauncherPermissionsManager.readChecklistStatus(appContext),
                     LauncherPermissionsManager.isDefaultLauncher(appContext)
                 )
             }
-            _uiState.update {
-                it.copy(
+            val currentSettings = preferencesStore.settingsFlow.first()
+            val shouldAutoOpenOnboarding = defaultHome &&
+                !currentSettings.voiceOnboardingShown &&
+                _uiState.value.activeOverlay == ActiveOverlay.NONE
+
+            if (shouldAutoOpenOnboarding) {
+                preferencesStore.markVoiceOnboardingShown(true)
+            }
+
+            VoiceActivationService.syncServiceState(appContext, currentSettings.voiceActivationMode)
+
+            _uiState.update { current ->
+                current.copy(
                     controlPanelState = panelState,
-                    hasNotificationListenerAccess = notifAccess,
-                    isDefaultLauncher = defaultHome
+                    hasNotificationListenerAccess = checklist.notificationAccessGranted,
+                    permissionChecklist = checklist,
+                    isDefaultLauncher = defaultHome,
+                    activeOverlay = if (shouldAutoOpenOnboarding) ActiveOverlay.VOICE_ONBOARDING else current.activeOverlay
                 )
             }
         }
@@ -780,8 +806,59 @@ class LauncherViewModel(
             put("dockPackages", s.dockPackages.joinToString(","))
             put("hiddenPackages", JSONArray(s.hiddenPackages.toList()))
             put("foldersJson", preferencesStore.encodeFoldersJson(s.folders))
+            put("voiceActivationMode", s.voiceActivationMode)
+            put("voiceWakePhrase", s.voiceWakePhrase)
+            put("voiceBubbleEnabled", s.voiceBubbleEnabled)
+            put("voiceSpeakResponses", s.voiceSpeakResponses)
         }
         return BackupManager.buildHeader(config)
+    }
+
+    fun openVoiceOnboardingChecklist() {
+        syncSystemStates()
+        setOverlay(ActiveOverlay.VOICE_ONBOARDING)
+    }
+
+    fun openVoiceSetupWizard() {
+        syncSystemStates()
+        setOverlay(ActiveOverlay.VOICE_SETUP)
+    }
+
+    fun setVoiceActivationMode(mode: String) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceActivationMode(mode)
+            VoiceActivationService.syncServiceState(appContext, mode)
+            showToast(
+                if (mode == "hands_free") "Hands-Free Voice Activation enabled (pauses when screen off)"
+                else "Floating Bubble Only mode active (lowest battery & RAM)"
+            )
+        }
+    }
+
+    fun setVoiceWakePhrase(phrase: String) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceWakePhrase(phrase)
+        }
+    }
+
+    fun setVoiceBubbleEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceBubbleEnabled(enabled)
+            if (enabled) GridLockAccessibilityService.showBubbleIfAllowed()
+        }
+    }
+
+    fun setVoiceSpeakResponses(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceSpeakResponses(enabled)
+        }
+    }
+
+    fun markVoiceWizardCompleted() {
+        viewModelScope.launch {
+            preferencesStore.setVoiceWizardCompleted(true)
+            showToast("Voice AI setup saved")
+        }
     }
 
     fun importBackupJson(raw: String) {

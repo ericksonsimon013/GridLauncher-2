@@ -65,7 +65,13 @@ data class PersistedLauncherSettings(
     val folders: List<DrawerFolder> = emptyList(),
     val foldersInitialized: Boolean = false,
     val vaultPinSaltHex: String = "",
-    val vaultPinHashHex: String = ""
+    val vaultPinHashHex: String = "",
+    val voiceOnboardingShown: Boolean = false,
+    val voiceActivationMode: String = "bubble",
+    val voiceWakePhrase: String = "hey grid",
+    val voiceBubbleEnabled: Boolean = true,
+    val voiceSpeakResponses: Boolean = true,
+    val voiceWizardCompleted: Boolean = false
 )
 
 class LauncherPreferencesStore(private val context: Context) {
@@ -115,6 +121,12 @@ class LauncherPreferencesStore(private val context: Context) {
         val FOLDERS_INIT = booleanPreferencesKey("folders_initialized")
         val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt_hex")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash_hex")
+        val VOICE_ONBOARDING_SHOWN = booleanPreferencesKey("voice_onboarding_shown")
+        val VOICE_ACTIVATION_MODE = stringPreferencesKey("voice_activation_mode")
+        val VOICE_WAKE_PHRASE = stringPreferencesKey("voice_wake_phrase")
+        val VOICE_BUBBLE_ENABLED = booleanPreferencesKey("voice_bubble_enabled")
+        val VOICE_SPEAK_RESPONSES = booleanPreferencesKey("voice_speak_responses")
+        val VOICE_WIZARD_COMPLETED = booleanPreferencesKey("voice_wizard_completed")
     }
 
     val settingsFlow: Flow<PersistedLauncherSettings> = context.gridLaunchStore.data.map { p ->
@@ -163,7 +175,13 @@ class LauncherPreferencesStore(private val context: Context) {
             folders = parseFoldersJson(p[Keys.FOLDERS_JSON]),
             foldersInitialized = p[Keys.FOLDERS_INIT] ?: false,
             vaultPinSaltHex = p[Keys.VAULT_PIN_SALT] ?: "",
-            vaultPinHashHex = p[Keys.VAULT_PIN_HASH] ?: ""
+            vaultPinHashHex = p[Keys.VAULT_PIN_HASH] ?: "",
+            voiceOnboardingShown = p[Keys.VOICE_ONBOARDING_SHOWN] ?: false,
+            voiceActivationMode = p[Keys.VOICE_ACTIVATION_MODE] ?: "bubble",
+            voiceWakePhrase = p[Keys.VOICE_WAKE_PHRASE] ?: "hey grid",
+            voiceBubbleEnabled = p[Keys.VOICE_BUBBLE_ENABLED] ?: true,
+            voiceSpeakResponses = p[Keys.VOICE_SPEAK_RESPONSES] ?: true,
+            voiceWizardCompleted = p[Keys.VOICE_WIZARD_COMPLETED] ?: false
         )
     }
 
@@ -333,7 +351,45 @@ class LauncherPreferencesStore(private val context: Context) {
                 prefs[Keys.FOLDERS_JSON] = it
                 prefs[Keys.FOLDERS_INIT] = true
             }
+            config.optString("voiceActivationMode").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.VOICE_ACTIVATION_MODE] = it
+            }
+            config.optString("voiceWakePhrase").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.VOICE_WAKE_PHRASE] = it.trim().lowercase()
+            }
+            if (config.has("voiceBubbleEnabled")) {
+                prefs[Keys.VOICE_BUBBLE_ENABLED] = config.optBoolean("voiceBubbleEnabled", true)
+            }
+            if (config.has("voiceSpeakResponses")) {
+                prefs[Keys.VOICE_SPEAK_RESPONSES] = config.optBoolean("voiceSpeakResponses", true)
+            }
         }
+    }
+
+    suspend fun markVoiceOnboardingShown(shown: Boolean = true) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_ONBOARDING_SHOWN] = shown }
+    }
+
+    suspend fun setVoiceActivationMode(mode: String) {
+        val normalized = if (mode == "hands_free") "hands_free" else "bubble"
+        context.gridLaunchStore.edit { it[Keys.VOICE_ACTIVATION_MODE] = normalized }
+    }
+
+    suspend fun setVoiceWakePhrase(phrase: String) {
+        val cleaned = phrase.trim().lowercase().ifBlank { "hey grid" }
+        context.gridLaunchStore.edit { it[Keys.VOICE_WAKE_PHRASE] = cleaned }
+    }
+
+    suspend fun setVoiceBubbleEnabled(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_BUBBLE_ENABLED] = enabled }
+    }
+
+    suspend fun setVoiceSpeakResponses(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_SPEAK_RESPONSES] = enabled }
+    }
+
+    suspend fun setVoiceWizardCompleted(completed: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_WIZARD_COMPLETED] = completed }
     }
 
     private fun parseFoldersJson(raw: String?): List<DrawerFolder> {

@@ -1,5 +1,6 @@
 package com.teelee.gridlaunch.ui
 
+import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -106,6 +107,17 @@ fun LauncherSettingsScreen(
         }
     }
 
+    val micForHandsFreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.syncSystemStates()
+        if (granted) {
+            viewModel.setVoiceActivationMode("hands_free")
+        } else {
+            viewModel.showToast("Microphone permission required for Hands-Free mode")
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -159,6 +171,55 @@ fun LauncherSettingsScreen(
                     checked = settings.useRealtimeBlur,
                     onCheckedChange = { viewModel.setRealtimeBlur(it) }
                 )
+            }
+        }
+
+        // Section 1b: Voice AI & Screen Automation
+        SettingsCard(title = "Voice AI & Screen Automation") {
+            Text(
+                "Checklist: ${state.permissionChecklist.grantedCount}/5 permissions · Wake phrase: \"${settings.voiceWakePhrase}\"",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.secondaryTextColor
+            )
+            Text("Activation Mode", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = settings.voiceActivationMode != "hands_free",
+                    onClick = { viewModel.setVoiceActivationMode("bubble") },
+                    label = { Text("Floating Bubble Only") }
+                )
+                FilterChip(
+                    selected = settings.voiceActivationMode == "hands_free",
+                    onClick = {
+                        if (LauncherPermissionsManager.hasRecordAudioPermission(context)) {
+                            viewModel.setVoiceActivationMode("hands_free")
+                        } else {
+                            micForHandsFreeLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    label = { Text("Hands-Free Voice") }
+                )
+            }
+
+            SettingsToggleRow(
+                title = "Floating Accessibility Bubble",
+                subtitle = "Draggable espresso-brown Voice AI bubble over all apps",
+                checked = settings.voiceBubbleEnabled,
+                onCheckedChange = { viewModel.setVoiceBubbleEnabled(it) }
+            )
+
+            Button(
+                onClick = { viewModel.openVoiceSetupWizard() },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Set Up My Voice Wizard")
+            }
+
+            OutlinedButton(
+                onClick = { viewModel.openVoiceOnboardingChecklist() },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Permission Setup Checklist (${state.permissionChecklist.grantedCount}/5)")
             }
         }
 

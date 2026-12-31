@@ -1,6 +1,10 @@
 package com.teelee.gridlaunch.os
 
+import android.Manifest
 import android.app.AppOpsManager
+import android.app.NotificationManager
+import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,6 +12,26 @@ import android.net.Uri
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
+import androidx.core.content.ContextCompat
+
+data class PermissionChecklistStatus(
+    val microphoneGranted: Boolean = false,
+    val accessibilityGranted: Boolean = false,
+    val notificationAccessGranted: Boolean = false,
+    val writeSettingsGranted: Boolean = false,
+    val dndPolicyGranted: Boolean = false
+) {
+    val grantedCount: Int
+        get() = listOf(
+            microphoneGranted,
+            accessibilityGranted,
+            notificationAccessGranted,
+            writeSettingsGranted,
+            dndPolicyGranted
+        ).count { it }
+
+    val allGranted: Boolean get() = grantedCount == 5
+}
 
 /**
  * Guides users through legitimate Android launcher intents with plain-English
@@ -16,6 +40,18 @@ import android.provider.Settings
 object LauncherPermissionsManager {
 
     fun isDefaultLauncher(context: Context): Boolean {
+        val holdsRoleHome = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val roleManager = context.getSystemService(RoleManager::class.java)
+                roleManager != null &&
+                    roleManager.isRoleAvailable(RoleManager.ROLE_HOME) &&
+                    roleManager.isRoleHeld(RoleManager.ROLE_HOME)
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (holdsRoleHome) return true
+
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val resolveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.packageManager.resolveActivity(
@@ -27,6 +63,36 @@ object LauncherPermissionsManager {
             context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
         }
         return resolveInfo?.activityInfo?.packageName == context.packageName
+    }
+
+    fun hasRecordAudioPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+
+    fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        if (GridLockAccessibilityService.isEnabled()) return true
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        val target = ComponentName(context, GridLockAccessibilityService::class.java).flattenToString()
+        val shortTarget = "${context.packageName}/${GridLockAccessibilityService::class.java.name}"
+        return enabled.split(":").any {
+            it.equals(target, ignoreCase = true) || it.equals(shortTarget, ignoreCase = true)
+        }
+    }
+
+    fun readChecklistStatus(context: Context): PermissionChecklistStatus {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        return PermissionChecklistStatus(
+            microphoneGranted = hasRecordAudioPermission(context),
+            accessibilityGranted = isAccessibilityServiceEnabled(context),
+            notificationAccessGranted = GridNotificationListener.isEnabled(context),
+            writeSettingsGranted = Settings.System.canWrite(context),
+            dndPolicyGranted = nm.isNotificationPolicyAccessGranted
+        )
     }
 
     fun openDefaultHomeSettings(context: Context) {
@@ -83,6 +149,23 @@ object LauncherPermissionsManager {
         runCatching {
             context.startActivity(
                 Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
+    fun openWriteSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun openNotificationPolicySettings(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }

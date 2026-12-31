@@ -12,6 +12,13 @@
         android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30" />
 
+    <!-- Personal Voice AI & Screen Automation permissions -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- Optional: prompted on-demand when user taps Brightness, Auto-Rotate, or Timeout -->
     <uses-permission
         android:name="android.permission.WRITE_SETTINGS"
@@ -25,10 +32,23 @@
     <!-- Optional: requested only if user uses biometric vault -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
-    <!-- Strictly NO SYSTEM_ALERT_WINDOW, NO TYPE_ACCESSIBILITY_OVERLAY, NO fake Keyguard, NO DeviceAdmin -->
+    <!-- Strictly NO SYSTEM_ALERT_WINDOW, NO fake Keyguard, NO DeviceAdmin -->
     <uses-feature
         android:name="android.hardware.camera.flash"
         android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+
+    <!-- Discover native Android SpeechRecognizer & TTS engines on Android 11+ -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 
     <application
         android:name=".GridLaunchApp"
@@ -58,7 +78,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Optional: double-tap to lock/sleep or screenshot ONLY after explicit in-app disclosure -->
+        <!-- Accessibility Service: floating TYPE_ACCESSIBILITY_OVERLAY bubble, screen automation, & lock/shot -->
         <service
             android:name=".os.GridLockAccessibilityService"
             android:exported="false"
@@ -72,7 +92,7 @@
                 android:resource="@xml/gridlock_accessibility_config" />
         </service>
 
-        <!-- Optional: grouped notification panel & unread badges with Android 15+ OTP redaction -->
+        <!-- Grouped notification panel & unread badges with Android 15+ OTP redaction -->
         <service
             android:name=".os.GridNotificationListener"
             android:exported="false"
@@ -82,5 +102,11 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <!-- Optional lightweight Hands-Free Voice Activation service (pauses automatically when screen off) -->
+        <service
+            android:name=".os.VoiceActivationService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 </manifest>

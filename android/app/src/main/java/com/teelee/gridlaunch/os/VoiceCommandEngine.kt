@@ -1,0 +1,421 @@
+package com.teelee.gridlaunch.os
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import com.teelee.gridlaunch.data.LauncherPreferencesStore
+import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+data class VoiceOverlayUiState(
+    val isListening: Boolean = false,
+    val isPillVisible: Boolean = false,
+    val heardLine: String = "",
+    val actionLine: String = ""
+)
+
+data class VoiceWizardState(
+    val isSpeechEngineAvailable: Boolean = true,
+    val isTestingMic: Boolean = false,
+    val isTestingWake: Boolean = false,
+    val rmsLevel: Float = 0f,
+    val liveTranscript: String = "",
+    val micTestPassed: Boolean = false,
+    val wakeTestPassed: Boolean = false,
+    val statusMessage: String = ""
+)
+
+/**
+ * Low-memory singleton coordinating Android's built-in SpeechRecognizer, lazy TextToSpeech,
+ * compact espresso-brown feedback pill state, and Guided Voice Setup tests.
+ */
+object VoiceCommandEngine {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _overlayState = MutableStateFlow(VoiceOverlayUiState())
+    val overlayState: StateFlow<VoiceOverlayUiState> = _overlayState.asStateFlow()
+
+    private val _wizardState = MutableStateFlow(VoiceWizardState())
+    val wizardState: StateFlow<VoiceWizardState> = _wizardState.asStateFlow()
+
+    private var activeRecognizer: SpeechRecognizer? = null
+    private var wizardRecognizer: SpeechRecognizer? = null
+    private var controlPanelManager: ControlPanelManager? = null
+    private var textToSpeech: TextToSpeech? = null
+    private var ttsReady: Boolean = false
+    private var dismissPillRunnable: Runnable? = null
+
+    fun refreshSpeechAvailability(context: Context) {
+        val available = SpeechRecognizer.isRecognitionAvailable(context)
+        _wizardState.value = _wizardState.value.copy(isSpeechEngineAvailable = available)
+    }
+
+    fun showTransientPill(heard: String, action: String, durationMs: Long = 2800L) {
+        mainHandler.post {
+            cancelPillDismiss()
+            _overlayState.value = VoiceOverlayUiState(
+                isListening = false,
+                isPillVisible = true,
+                heardLine = heard,
+                actionLine = action
+            )
+            schedulePillDismiss(durationMs)
+        }
+    }
+
+    fun startListening(context: Context, initialPrompt: String = "Listening for command...") {
+        val appCtx = context.applicationContext
+        mainHandler.post {
+            if (!LauncherPermissionsManager.hasRecordAudioPermission(appCtx)) {
+                showTransientPill("Microphone permission required", "Enable Microphone in Permission Checklist")
+                return@post
+            }
+            if (!SpeechRecognizer.isRecognitionAvailable(appCtx)) {
+                showTransientPill("Speech recognition unavailable", "Enable Google Speech Services in Android Settings")
+                return@post
+            }
+
+            VoiceActivationService.pauseForCommandSession()
+            destroyActiveRecognizer()
+            cancelPillDismiss()
+
+            _overlayState.value = VoiceOverlayUiState(
+                isListening = true,
+                isPillVisible = true,
+                heardLine = initialPrompt,
+                actionLine = "Speak a command (e.g. Open Camera, Tap Send, Flashlight on)"
+            )
+
+            val recognizer = SpeechRecognizer.createSpeechRecognizer(appCtx)
+            activeRecognizer = recognizer
+            recognizer.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() {
+                    _overlayState.value = _overlayState.value.copy(isListening = false)
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (!partial.isNullOrBlank()) {
+                        _overlayState.value = _overlayState.value.copy(heardLine = "Hearing: \"$partial\"")
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val heard = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                        .orEmpty()
+                    destroyActiveRecognizer()
+                    if (heard.isNotBlank()) {
+                        executeSpokenCommand(appCtx, heard)
+                    } else {
+                        showTransientPill("Didn't catch anything", "Tap the bubble to try again")
+                    }
+                    VoiceActivationService.resumeAfterCommandSession(appCtx)
+                }
+
+                override fun onError(error: Int) {
+                    destroyActiveRecognizer()
+                    val reason = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech heard"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission needed"
+                        SpeechRecognizer.ERROR_AUDIO -> "Microphone busy"
+                        else -> "Try again"
+                    }
+                    showTransientPill("Voice stopped", reason)
+                    VoiceActivationService.resumeAfterCommandSession(appCtx)
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+            })
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appCtx.packageName)
+            }
+            runCatching {
+                recognizer.startListening(intent)
+            }.onFailure {
+                destroyActiveRecognizer()
+                showTransientPill("Could not start microphone", it.message ?: "Speech service error")
+                VoiceActivationService.resumeAfterCommandSession(appCtx)
+            }
+        }
+    }
+
+    fun executeSpokenCommand(context: Context, heard: String) {
+        val appCtx = context.applicationContext
+        val mgr = controlPanelManager ?: ControlPanelManager(appCtx).also { controlPanelManager = it }
+        val result = VoiceCommandParser.parseAndExecute(appCtx, heard, mgr)
+
+        showTransientPill(
+            heard = "Heard: \"$heard\"",
+            action = result.summary,
+            durationMs = 3000L
+        )
+
+        val reply = result.spokenReply
+        if (!reply.isNullOrBlank()) {
+            engineScope.launch {
+                val speakEnabled = runCatching {
+                    LauncherPreferencesStore(appCtx).settingsFlow.first().voiceSpeakResponses
+                }.getOrDefault(true)
+                if (speakEnabled || heard.lowercase().contains("notification")) {
+                    speakShort(appCtx, reply)
+                }
+            }
+        }
+    }
+
+    fun stopListening() {
+        mainHandler.post {
+            destroyActiveRecognizer()
+            destroyWizardRecognizer()
+            _overlayState.value = VoiceOverlayUiState()
+        }
+    }
+
+    fun startWizardMicTest(context: Context) {
+        val appCtx = context.applicationContext
+        mainHandler.post {
+            if (!prepareWizardListener(appCtx)) return@post
+            _wizardState.value = _wizardState.value.copy(
+                isTestingMic = true,
+                isTestingWake = false,
+                liveTranscript = "",
+                statusMessage = "Speak any sentence to test microphone & speech engine..."
+            )
+            runWizardRecognition(appCtx) { heard ->
+                _wizardState.value = _wizardState.value.copy(
+                    isTestingMic = false,
+                    rmsLevel = 0f,
+                    liveTranscript = heard,
+                    micTestPassed = heard.isNotBlank(),
+                    statusMessage = if (heard.isNotBlank()) {
+                        "Verified! Speech engine heard: \"$heard\""
+                    } else {
+                        "Didn't catch speech — tap to retry"
+                    }
+                )
+            }
+        }
+    }
+
+    fun startWizardCaptureWakePhrase(context: Context, onCaptured: (String) -> Unit) {
+        val appCtx = context.applicationContext
+        mainHandler.post {
+            if (!prepareWizardListener(appCtx)) return@post
+            _wizardState.value = _wizardState.value.copy(
+                isTestingMic = true,
+                isTestingWake = false,
+                liveTranscript = "",
+                statusMessage = "Say your custom wake phrase now (e.g. Hey Grid)..."
+            )
+            runWizardRecognition(appCtx) { heard ->
+                val cleaned = heard.trim().lowercase().replace(Regex("[^a-z0-9 ]"), "").trim()
+                if (cleaned.isNotBlank()) {
+                    onCaptured(cleaned)
+                }
+                _wizardState.value = _wizardState.value.copy(
+                    isTestingMic = false,
+                    rmsLevel = 0f,
+                    liveTranscript = cleaned,
+                    statusMessage = if (cleaned.isNotBlank()) {
+                        "Saved custom wake phrase: \"$cleaned\""
+                    } else {
+                        "Could not capture phrase — try again"
+                    }
+                )
+            }
+        }
+    }
+
+    fun startWizardWakeTest(context: Context, expectedPhrase: String) {
+        val appCtx = context.applicationContext
+        mainHandler.post {
+            if (!prepareWizardListener(appCtx)) return@post
+            _wizardState.value = _wizardState.value.copy(
+                isTestingMic = false,
+                isTestingWake = true,
+                liveTranscript = "",
+                wakeTestPassed = false,
+                statusMessage = "Say \"$expectedPhrase\" clearly..."
+            )
+            runWizardRecognition(appCtx) { heard ->
+                val cleanHeard = normalizePhrase(heard)
+                val cleanExpected = normalizePhrase(expectedPhrase)
+                val matched = cleanExpected.isNotBlank() && cleanHeard.contains(cleanExpected)
+                _wizardState.value = _wizardState.value.copy(
+                    isTestingWake = false,
+                    rmsLevel = 0f,
+                    liveTranscript = heard,
+                    wakeTestPassed = matched,
+                    statusMessage = if (matched) {
+                        "Clear match! Heard \"$heard\""
+                    } else {
+                        "Heard \"$heard\" — say \"$expectedPhrase\" to confirm"
+                    }
+                )
+            }
+        }
+    }
+
+    private fun prepareWizardListener(appCtx: Context): Boolean {
+        if (!LauncherPermissionsManager.hasRecordAudioPermission(appCtx)) {
+            _wizardState.value = _wizardState.value.copy(statusMessage = "Microphone permission required first")
+            return false
+        }
+        val available = SpeechRecognizer.isRecognitionAvailable(appCtx)
+        if (!available) {
+            _wizardState.value = _wizardState.value.copy(
+                isSpeechEngineAvailable = false,
+                statusMessage = "No Android SpeechRecognizer service found on device"
+            )
+            return false
+        }
+        VoiceActivationService.pauseForCommandSession()
+        destroyActiveRecognizer()
+        destroyWizardRecognizer()
+        return true
+    }
+
+    private fun runWizardRecognition(appCtx: Context, onComplete: (String) -> Unit) {
+        val recognizer = SpeechRecognizer.createSpeechRecognizer(appCtx)
+        wizardRecognizer = recognizer
+        recognizer.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) = Unit
+            override fun onBeginningOfSpeech() = Unit
+            override fun onRmsChanged(rmsdB: Float) {
+                val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                _wizardState.value = _wizardState.value.copy(rmsLevel = normalized)
+            }
+            override fun onBufferReceived(buffer: ByteArray?) = Unit
+            override fun onEndOfSpeech() = Unit
+
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    .orEmpty()
+                if (partial.isNotBlank()) {
+                    _wizardState.value = _wizardState.value.copy(liveTranscript = partial)
+                }
+            }
+
+            override fun onResults(results: Bundle?) {
+                val heard = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                    .orEmpty()
+                destroyWizardRecognizer()
+                onComplete(heard)
+                VoiceActivationService.resumeAfterCommandSession(appCtx)
+            }
+
+            override fun onError(error: Int) {
+                destroyWizardRecognizer()
+                _wizardState.value = _wizardState.value.copy(
+                    isTestingMic = false,
+                    isTestingWake = false,
+                    rmsLevel = 0f,
+                    statusMessage = "No speech detected — tap test to retry"
+                )
+                VoiceActivationService.resumeAfterCommandSession(appCtx)
+            }
+
+            override fun onEvent(eventType: Int, params: Bundle?) = Unit
+        })
+
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appCtx.packageName)
+        }
+        runCatching { recognizer.startListening(intent) }.onFailure {
+            destroyWizardRecognizer()
+            _wizardState.value = _wizardState.value.copy(
+                isTestingMic = false,
+                isTestingWake = false,
+                statusMessage = "Could not start SpeechRecognizer"
+            )
+            VoiceActivationService.resumeAfterCommandSession(appCtx)
+        }
+    }
+
+    fun speakShort(context: Context, text: String) {
+        val appCtx = context.applicationContext
+        mainHandler.post {
+            val existing = textToSpeech
+            if (existing != null && ttsReady) {
+                existing.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gridlaunch_tts")
+            } else if (existing == null) {
+                textToSpeech = TextToSpeech(appCtx) { status ->
+                    if (status == TextToSpeech.SUCCESS) {
+                        ttsReady = true
+                        textToSpeech?.language = Locale.getDefault()
+                        textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "gridlaunch_tts")
+                    }
+                }
+            }
+        }
+    }
+
+    fun normalizePhrase(raw: String): String =
+        raw.lowercase().replace(Regex("[^a-z0-9 ]"), " ").replace(Regex("\\s+"), " ").trim()
+
+    private fun cancelPillDismiss() {
+        dismissPillRunnable?.let { mainHandler.removeCallbacks(it) }
+        dismissPillRunnable = null
+    }
+
+    private fun schedulePillDismiss(durationMs: Long) {
+        cancelPillDismiss()
+        val runnable = Runnable {
+            _overlayState.value = _overlayState.value.copy(isPillVisible = false)
+        }
+        dismissPillRunnable = runnable
+        mainHandler.postDelayed(runnable, durationMs)
+    }
+
+    private fun destroyActiveRecognizer() {
+        runCatching {
+            activeRecognizer?.cancel()
+            activeRecognizer?.destroy()
+        }
+        activeRecognizer = null
+    }
+
+    private fun destroyWizardRecognizer() {
+        runCatching {
+            wizardRecognizer?.cancel()
+            wizardRecognizer?.destroy()
+        }
+        wizardRecognizer = null
+    }
+}
