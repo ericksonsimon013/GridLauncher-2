@@ -9,8 +9,16 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.gridLaunchStore by preferencesDataStore(name = "gridlaunch_settings")
+
+data class DrawerFolder(
+    val id: String,
+    val name: String,
+    val packageNames: List<String>
+)
 
 data class PersistedLauncherSettings(
     val themeMode: String = "DARK",
@@ -20,13 +28,16 @@ data class PersistedLauncherSettings(
     val iconPaddingPx: Int = 10,
     val subgridEnabled: Boolean = false,
     val dockVisible: Boolean = true,
-    val dockOpacity: Int = 74,
+    val dockOpacity: Int = 78,
     val wallpaperParallax: Boolean = true,
     val lockLayout: Boolean = false,
     val showStatusBar: Boolean = true,
     val forceDarkStatusIcons: Boolean = false,
     val drawerStyle: String = "vertical",
-    val drawerOpacity: Int = 95,
+    val drawerOpacity: Int = 96,
+    val drawerSortMode: String = "az",
+    val drawerShowCategories: Boolean = false,
+    val showStackedWidget: Boolean = true,
     val badgeStyle: String = "numeric",
     val homeButtonAction: String = "search",
     val animationSpeed: String = "normal",
@@ -44,7 +55,10 @@ data class PersistedLauncherSettings(
     val controlPanelTileOrder: String = "",
     val controlPanelHiddenTiles: String = "",
     val hiddenPackages: Set<String> = emptySet(),
+    val homePackages: List<String> = emptyList(),
     val dockPackages: List<String> = emptyList(),
+    val folders: List<DrawerFolder> = emptyList(),
+    val foldersInitialized: Boolean = false,
     val vaultPinSaltHex: String = "",
     val vaultPinHashHex: String = ""
 )
@@ -65,6 +79,9 @@ class LauncherPreferencesStore(private val context: Context) {
         val FORCE_DARK_ICONS = booleanPreferencesKey("force_dark_status_icons")
         val DRAWER_STYLE = stringPreferencesKey("drawer_style")
         val DRAWER_OPACITY = intPreferencesKey("drawer_opacity")
+        val DRAWER_SORT_MODE = stringPreferencesKey("drawer_sort_mode")
+        val DRAWER_SHOW_CATEGORIES = booleanPreferencesKey("drawer_show_categories")
+        val SHOW_STACKED_WIDGET = booleanPreferencesKey("show_stacked_widget")
         val BADGE_STYLE = stringPreferencesKey("badge_style")
         val HOME_ACTION = stringPreferencesKey("home_button_action")
         val ANIM_SPEED = stringPreferencesKey("animation_speed")
@@ -82,7 +99,10 @@ class LauncherPreferencesStore(private val context: Context) {
         val CONTROL_TILE_ORDER = stringPreferencesKey("control_panel_tile_order")
         val CONTROL_TILE_HIDDEN = stringPreferencesKey("control_panel_hidden_tiles")
         val HIDDEN_PACKAGES = stringSetPreferencesKey("hidden_packages")
+        val HOME_PACKAGES = stringPreferencesKey("home_packages")
         val DOCK_PACKAGES = stringPreferencesKey("dock_packages")
+        val FOLDERS_JSON = stringPreferencesKey("folders_json")
+        val FOLDERS_INIT = booleanPreferencesKey("folders_initialized")
         val VAULT_PIN_SALT = stringPreferencesKey("vault_pin_salt_hex")
         val VAULT_PIN_HASH = stringPreferencesKey("vault_pin_hash_hex")
     }
@@ -96,13 +116,16 @@ class LauncherPreferencesStore(private val context: Context) {
             iconPaddingPx = p[Keys.ICON_PADDING] ?: 10,
             subgridEnabled = p[Keys.SUBGRID] ?: false,
             dockVisible = p[Keys.DOCK_VISIBLE] ?: true,
-            dockOpacity = p[Keys.DOCK_OPACITY] ?: 74,
+            dockOpacity = p[Keys.DOCK_OPACITY] ?: 78,
             wallpaperParallax = p[Keys.PARALLAX] ?: true,
             lockLayout = p[Keys.LOCK_LAYOUT] ?: false,
             showStatusBar = p[Keys.SHOW_STATUS_BAR] ?: true,
             forceDarkStatusIcons = p[Keys.FORCE_DARK_ICONS] ?: false,
             drawerStyle = p[Keys.DRAWER_STYLE] ?: "vertical",
-            drawerOpacity = p[Keys.DRAWER_OPACITY] ?: 95,
+            drawerOpacity = p[Keys.DRAWER_OPACITY] ?: 96,
+            drawerSortMode = p[Keys.DRAWER_SORT_MODE] ?: "az",
+            drawerShowCategories = p[Keys.DRAWER_SHOW_CATEGORIES] ?: false,
+            showStackedWidget = p[Keys.SHOW_STACKED_WIDGET] ?: true,
             badgeStyle = p[Keys.BADGE_STYLE] ?: "numeric",
             homeButtonAction = p[Keys.HOME_ACTION] ?: "search",
             animationSpeed = p[Keys.ANIM_SPEED] ?: "normal",
@@ -120,9 +143,10 @@ class LauncherPreferencesStore(private val context: Context) {
             controlPanelTileOrder = p[Keys.CONTROL_TILE_ORDER] ?: "",
             controlPanelHiddenTiles = p[Keys.CONTROL_TILE_HIDDEN] ?: "",
             hiddenPackages = p[Keys.HIDDEN_PACKAGES] ?: emptySet(),
-            dockPackages = (p[Keys.DOCK_PACKAGES] ?: "")
-                .split(",")
-                .filter { it.isNotBlank() },
+            homePackages = (p[Keys.HOME_PACKAGES] ?: "").split(",").filter { it.isNotBlank() },
+            dockPackages = (p[Keys.DOCK_PACKAGES] ?: "").split(",").filter { it.isNotBlank() },
+            folders = parseFoldersJson(p[Keys.FOLDERS_JSON]),
+            foldersInitialized = p[Keys.FOLDERS_INIT] ?: false,
             vaultPinSaltHex = p[Keys.VAULT_PIN_SALT] ?: "",
             vaultPinHashHex = p[Keys.VAULT_PIN_HASH] ?: ""
         )
@@ -173,6 +197,33 @@ class LauncherPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun setHomePackages(packages: List<String>) {
+        context.gridLaunchStore.edit { it[Keys.HOME_PACKAGES] = packages.distinct().joinToString(",") }
+    }
+
+    suspend fun setDockPackages(packages: List<String>) {
+        context.gridLaunchStore.edit { it[Keys.DOCK_PACKAGES] = packages.distinct().take(4).joinToString(",") }
+    }
+
+    suspend fun saveFolders(folders: List<DrawerFolder>) {
+        context.gridLaunchStore.edit {
+            it[Keys.FOLDERS_JSON] = encodeFoldersJson(folders)
+            it[Keys.FOLDERS_INIT] = true
+        }
+    }
+
+    suspend fun setDrawerSortMode(mode: String) {
+        context.gridLaunchStore.edit { it[Keys.DRAWER_SORT_MODE] = mode }
+    }
+
+    suspend fun setDrawerShowCategories(show: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.DRAWER_SHOW_CATEGORIES] = show }
+    }
+
+    suspend fun setShowStackedWidget(show: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.SHOW_STACKED_WIDGET] = show }
+    }
+
     suspend fun toggleHiddenPackage(packageName: String) {
         context.gridLaunchStore.edit { prefs ->
             val current = prefs[Keys.HIDDEN_PACKAGES] ?: emptySet()
@@ -207,5 +258,33 @@ class LauncherPreferencesStore(private val context: Context) {
             greetingText?.let { prefs[Keys.LOCK_GREETING] = it }
             biometricLayout?.let { prefs[Keys.LOCK_BIO_LAYOUT] = it }
         }
+    }
+
+    private fun parseFoldersJson(raw: String?): List<DrawerFolder> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            List(arr.length()) { idx ->
+                val obj = arr.getJSONObject(idx)
+                val pkgsArr = obj.optJSONArray("packages") ?: JSONArray()
+                DrawerFolder(
+                    id = obj.getString("id"),
+                    name = obj.getString("name"),
+                    packageNames = List(pkgsArr.length()) { i -> pkgsArr.getString(i) }
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeFoldersJson(folders: List<DrawerFolder>): String {
+        val arr = JSONArray()
+        folders.forEach { folder ->
+            arr.put(JSONObject().apply {
+                put("id", folder.id)
+                put("name", folder.name)
+                put("packages", JSONArray(folder.packageNames))
+            })
+        }
+        return arr.toString()
     }
 }

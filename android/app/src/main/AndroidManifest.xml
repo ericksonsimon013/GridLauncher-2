@@ -22,7 +22,7 @@
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
-    <!-- Optional: requested only if user enables contact search or biometric vault -->
+    <!-- Optional: requested only if user uses biometric vault -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- Strictly NO SYSTEM_ALERT_WINDOW, NO TYPE_ACCESSIBILITY_OVERLAY, NO fake Keyguard, NO DeviceAdmin -->

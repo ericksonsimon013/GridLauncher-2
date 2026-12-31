@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.teelee.gridlaunch.data.AppIndexRepository
 import com.teelee.gridlaunch.data.AppRecord
+import com.teelee.gridlaunch.data.DrawerFolder
 import com.teelee.gridlaunch.data.LauncherPreferencesStore
 import com.teelee.gridlaunch.data.PersistedLauncherSettings
 import com.teelee.gridlaunch.os.ActiveNotificationItem
@@ -48,6 +49,7 @@ enum class PendingPermissionPrompt {
 data class LauncherUiState(
     val settings: PersistedLauncherSettings = PersistedLauncherSettings(),
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val isDefaultLauncher: Boolean = false,
     val isIndexingApps: Boolean = true,
     val allApps: List<AppRecord> = emptyList(),
     val drawerSearchQuery: String = "",
@@ -60,28 +62,111 @@ data class LauncherUiState(
     val hasNotificationListenerAccess: Boolean = false,
     val pendingPermissionPrompt: PendingPermissionPrompt = PendingPermissionPrompt.NONE,
     val toastMessage: String? = null,
-    val isVaultUnlocked: Boolean = false
+    val isVaultUnlocked: Boolean = false,
+    val activeStackLayer: Int = 0
 ) {
+    private val nonHiddenApps: List<AppRecord>
+        get() = allApps.filter { it.packageName !in settings.hiddenPackages }
+
     val visibleDrawerApps: List<AppRecord>
-        get() = allApps
-            .filter { it.packageName !in settings.hiddenPackages }
-            .filter {
+        get() {
+            val filtered = nonHiddenApps.filter {
                 drawerSearchQuery.isBlank() ||
                     it.label.contains(drawerSearchQuery, ignoreCase = true)
             }
+            return when (settings.drawerSortMode) {
+                "recent" -> filtered.sortedByDescending { it.isSystemApp.not() }
+                "usage" -> filtered.sortedBy { it.label.lowercase() }
+                else -> filtered.sortedBy { it.label.lowercase() }
+            }
+        }
 
     val hiddenApps: List<AppRecord>
         get() = allApps.filter { it.packageName in settings.hiddenPackages }
 
-    val homeGridApps: List<AppRecord>
-        get() = allApps
-            .filter { it.packageName !in settings.hiddenPackages }
-            .take(settings.columns * settings.rows)
-
     val dockApps: List<AppRecord>
-        get() = allApps
-            .filter { it.packageName !in settings.hiddenPackages }
-            .take(settings.columns.coerceAtMost(5))
+        get() {
+            val available = nonHiddenApps
+            if (available.isEmpty()) return emptyList()
+            val byPkg = available.associateBy { it.packageName }
+            if (settings.dockPackages.isNotEmpty()) {
+                val pinned = settings.dockPackages.mapNotNull { byPkg[it] }
+                if (pinned.isNotEmpty()) return pinned.take(4)
+            }
+            // Curated default dock matching Phone, Messages, Chrome/Browser, Camera
+            val preferredMatchers = listOf(
+                listOf("dialer", "phone", "contacts"),
+                listOf("messaging", "messages", "sms"),
+                listOf("chrome", "browser", "firefox", "opera"),
+                listOf("camera")
+            )
+            val chosen = mutableListOf<AppRecord>()
+            preferredMatchers.forEach { keywords ->
+                val match = available.firstOrNull { app ->
+                    app !in chosen && keywords.any { kw ->
+                        app.label.contains(kw, ignoreCase = true) ||
+                            app.packageName.contains(kw, ignoreCase = true)
+                    }
+                }
+                if (match != null) chosen += match
+            }
+            available.forEach { app ->
+                if (chosen.size < 4 && app !in chosen) chosen += app
+            }
+            return chosen.take(4)
+        }
+
+    val homeGridApps: List<AppRecord>
+        get() {
+            val available = nonHiddenApps
+            if (available.isEmpty()) return emptyList()
+            val byPkg = available.associateBy { it.packageName }
+            if (settings.homePackages.isNotEmpty()) {
+                return settings.homePackages.mapNotNull { byPkg[it] }
+            }
+            // Clean curated Page 0 icons (Photos, Keep/Notes, Calendar, Files, Clock, Calculator/Play Store)
+            val dockSet = dockApps.map { it.packageName }.toSet()
+            val keywords = listOf("photos", "gallery", "keep", "notes", "calendar", "files", "clock", "calculator", "play store", "gmail")
+            val picked = mutableListOf<AppRecord>()
+            keywords.forEach { kw ->
+                if (picked.size < 6) {
+                    val match = available.firstOrNull { app ->
+                        app.packageName !in dockSet &&
+                            app !in picked &&
+                            (app.label.contains(kw, ignoreCase = true) || app.packageName.contains(kw, ignoreCase = true))
+                    }
+                    if (match != null) picked += match
+                }
+            }
+            available.forEach { app ->
+                if (picked.size < 6 && app.packageName !in dockSet && app !in picked) picked += app
+            }
+            return picked
+        }
+
+    val effectiveFolders: List<DrawerFolder>
+        get() {
+            if (settings.foldersInitialized || settings.folders.isNotEmpty()) {
+                return settings.folders
+            }
+            val available = nonHiddenApps
+            if (available.isEmpty()) return emptyList()
+            val workKeywords = listOf("calendar", "keep", "notes", "gmail", "files", "drive", "docs", "contacts")
+            val mediaKeywords = listOf("photos", "gallery", "music", "player", "radio", "youtube", "play games", "camera")
+            val workPkgs = available
+                .filter { app -> workKeywords.any { app.label.contains(it, ignoreCase = true) || app.packageName.contains(it, ignoreCase = true) } }
+                .take(4)
+                .map { it.packageName }
+            val mediaPkgs = available
+                .filter { app -> app.packageName !in workPkgs && mediaKeywords.any { app.label.contains(it, ignoreCase = true) || app.packageName.contains(it, ignoreCase = true) } }
+                .take(4)
+                .map { it.packageName }
+
+            return buildList {
+                if (workPkgs.isNotEmpty()) add(DrawerFolder("daily_work", "Daily Work", workPkgs))
+                if (mediaPkgs.isNotEmpty()) add(DrawerFolder("offline_media", "Offline Media", mediaPkgs))
+            }
+        }
 
     val orderedControlTiles: List<ControlTileSpec>
         get() {
@@ -156,7 +241,8 @@ class LauncherViewModel(
         _uiState.update {
             it.copy(
                 controlPanelState = controlPanelManager.readCurrentState(),
-                hasNotificationListenerAccess = GridNotificationListener.isEnabled(appContext)
+                hasNotificationListenerAccess = GridNotificationListener.isEnabled(appContext),
+                isDefaultLauncher = LauncherPermissionsManager.isDefaultLauncher(appContext)
             )
         }
     }
@@ -202,6 +288,88 @@ class LauncherViewModel(
 
     fun setEditingControlPanel(editing: Boolean) {
         _uiState.update { it.copy(isEditingControlPanel = editing) }
+    }
+
+    fun flipStackLayer() {
+        _uiState.update { it.copy(activeStackLayer = (it.activeStackLayer + 1) % 2) }
+    }
+
+    fun toggleStackedWidget() {
+        val next = !_uiState.value.settings.showStackedWidget
+        viewModelScope.launch { preferencesStore.setShowStackedWidget(next) }
+    }
+
+    fun toggleHomePin(packageName: String) {
+        val current = _uiState.value.homeGridApps.map { it.packageName }.toMutableList()
+        if (packageName in current) {
+            current.remove(packageName)
+            showToast("Removed from Home")
+        } else {
+            current.add(packageName)
+            showToast("Pinned to Home")
+        }
+        viewModelScope.launch { preferencesStore.setHomePackages(current) }
+    }
+
+    fun toggleDockPin(packageName: String) {
+        val current = _uiState.value.dockApps.map { it.packageName }.toMutableList()
+        if (packageName in current) {
+            current.remove(packageName)
+            showToast("Removed from Dock")
+        } else {
+            if (current.size >= 4) current.removeAt(current.lastIndex)
+            current.add(packageName)
+            showToast("Pinned to Dock")
+        }
+        viewModelScope.launch { preferencesStore.setDockPackages(current) }
+    }
+
+    fun createFolder(name: String) {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return
+        val existing = _uiState.value.effectiveFolders.toMutableList()
+        existing += DrawerFolder(
+            id = "folder_${System.currentTimeMillis()}",
+            name = trimmed,
+            packageNames = emptyList()
+        )
+        viewModelScope.launch {
+            preferencesStore.saveFolders(existing)
+            showToast("Created folder $trimmed")
+        }
+    }
+
+    fun toggleAppInFolder(folderId: String, packageName: String) {
+        val updated = _uiState.value.effectiveFolders.map { folder ->
+            if (folder.id != folderId) {
+                folder
+            } else {
+                val next = if (packageName in folder.packageNames) {
+                    folder.packageNames - packageName
+                } else {
+                    folder.packageNames + packageName
+                }
+                folder.copy(packageNames = next)
+            }
+        }
+        viewModelScope.launch { preferencesStore.saveFolders(updated) }
+    }
+
+    fun deleteFolder(folderId: String) {
+        val updated = _uiState.value.effectiveFolders.filterNot { it.id == folderId }
+        viewModelScope.launch {
+            preferencesStore.saveFolders(updated)
+            showToast("Folder removed")
+        }
+    }
+
+    fun setDrawerSortMode(mode: String) {
+        viewModelScope.launch { preferencesStore.setDrawerSortMode(mode) }
+    }
+
+    fun toggleDrawerCategories() {
+        val next = !_uiState.value.settings.drawerShowCategories
+        viewModelScope.launch { preferencesStore.setDrawerShowCategories(next) }
     }
 
     fun updateDrawerSearch(query: String) {

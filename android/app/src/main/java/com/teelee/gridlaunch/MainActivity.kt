@@ -1,22 +1,28 @@
 package com.teelee.gridlaunch
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.provider.AlarmClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,22 +30,37 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Surface
@@ -51,22 +72,27 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.teelee.gridlaunch.data.AppIndexRepository
 import com.teelee.gridlaunch.data.AppRecord
+import com.teelee.gridlaunch.data.DrawerFolder
 import com.teelee.gridlaunch.os.LauncherPermissionsManager
 import com.teelee.gridlaunch.os.WallpaperTarget
 import com.teelee.gridlaunch.theme.GridLaunchTheme
@@ -86,6 +112,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private val ALPHABET_INDEX = ('A'..'Z').map { it.toString() }
 
 class MainActivity : FragmentActivity() {
 
@@ -142,9 +171,17 @@ private fun GridLaunchRoot(
 ) {
     val context = LocalContext.current
     var selectedAppForMenu by remember { mutableStateOf<AppRecord?>(null) }
+    var openFolder by remember { mutableStateOf<DrawerFolder?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var showWallpaperTargetDialog by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = state.activePanel != SplitPanelTarget.NONE || state.activeOverlay != ActiveOverlay.NONE) {
+    BackHandler(
+        enabled = openFolder != null ||
+            state.activePanel != SplitPanelTarget.NONE ||
+            state.activeOverlay != ActiveOverlay.NONE
+    ) {
         when {
+            openFolder != null -> openFolder = null
             state.isEditingControlPanel -> viewModel.setEditingControlPanel(false)
             state.activePanel != SplitPanelTarget.NONE -> viewModel.setActivePanel(SplitPanelTarget.NONE)
             state.activeOverlay != ActiveOverlay.NONE -> viewModel.setOverlay(ActiveOverlay.NONE)
@@ -158,19 +195,63 @@ private fun GridLaunchRoot(
         }
     }
 
+    val homeScale by animateFloatAsState(
+        targetValue = if (state.activeOverlay == ActiveOverlay.HOME_MENU) 0.90f else 1f,
+        label = "homeScale"
+    )
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. Flat Home Screen (renders immediately on startup)
-        HomeScreenContent(
-            state = state,
-            viewModel = viewModel,
-            onAppLongPress = { selectedAppForMenu = it }
-        )
+        // 1. Curated Preview-Style Home Screen (scales down smoothly when Home Layout sheet is open)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = homeScale
+                    scaleY = homeScale
+                }
+                .then(
+                    if (state.activeOverlay == ActiveOverlay.HOME_MENU) {
+                        Modifier
+                            .clip(RoundedCornerShape(24.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(24.dp))
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            HomeScreenContent(
+                state = state,
+                viewModel = viewModel,
+                onOpenFolder = { openFolder = it },
+                onAppLongPress = { selectedAppForMenu = it }
+            )
+        }
 
         // 2. Active Overlays
         when (state.activeOverlay) {
+            ActiveOverlay.HOME_MENU -> HomeLayoutBottomSheet(
+                isDefaultLauncher = state.isDefaultLauncher,
+                showStackedWidget = state.settings.showStackedWidget,
+                onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) },
+                onWallpaper = {
+                    viewModel.setOverlay(ActiveOverlay.NONE)
+                    showWallpaperTargetDialog = true
+                },
+                onToggleWidget = {
+                    viewModel.toggleStackedWidget()
+                    viewModel.setOverlay(ActiveOverlay.NONE)
+                },
+                onSettings = { viewModel.setOverlay(ActiveOverlay.SETTINGS) },
+                onSetDefault = {
+                    viewModel.setOverlay(ActiveOverlay.NONE)
+                    LauncherPermissionsManager.openDefaultHomeSettings(context)
+                }
+            )
             ActiveOverlay.DRAWER -> AppDrawerOverlay(
                 state = state,
                 viewModel = viewModel,
+                onOpenFolder = { openFolder = it },
+                onCreateFolder = { showCreateFolderDialog = true },
                 onAppLongPress = { selectedAppForMenu = it },
                 onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
             )
@@ -188,19 +269,6 @@ private fun GridLaunchRoot(
             ActiveOverlay.ABOUT -> AboutScreen(
                 onBack = { viewModel.setOverlay(ActiveOverlay.NONE) }
             )
-            ActiveOverlay.HOME_MENU -> HomeActionDialog(
-                onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) },
-                onWallpaper = {
-                    viewModel.setOverlay(ActiveOverlay.NONE)
-                    onPickWallpaper(WallpaperTarget.BOTH)
-                },
-                onSettings = { viewModel.setOverlay(ActiveOverlay.SETTINGS) },
-                onVault = { viewModel.setOverlay(ActiveOverlay.VAULT) },
-                onControlPanel = {
-                    viewModel.setOverlay(ActiveOverlay.NONE)
-                    viewModel.setActivePanel(SplitPanelTarget.CONTROLS)
-                }
-            )
             ActiveOverlay.NONE -> Unit
         }
 
@@ -209,13 +277,157 @@ private fun GridLaunchRoot(
             SplitPanelOverlay(state = state, viewModel = viewModel)
         }
 
-        // 4. App Long-Press Context Menu
+        // 4. Folder Popup Dialog
+        openFolder?.let { folder ->
+            val currentFolder = state.effectiveFolders.find { it.id == folder.id } ?: folder
+            val byPkg = state.allApps.associateBy { it.packageName }
+            val folderApps = currentFolder.packageNames.mapNotNull { byPkg[it] }
+            AlertDialog(
+                onDismissRequest = { openFolder = null },
+                title = { Text(currentFolder.name) },
+                text = {
+                    if (folderApps.isEmpty()) {
+                        Text("Empty folder. Long-press any app to add it here.")
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.height(210.dp)
+                        ) {
+                            items(items = folderApps, key = { it.stableKey }) { app ->
+                                AppIconTile(
+                                    app = app,
+                                    badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                    textColor = MaterialTheme.colorScheme.onSurface,
+                                    onClick = {
+                                        openFolder = null
+                                        viewModel.launchApp(app)
+                                    },
+                                    onLongClick = { selectedAppForMenu = app }
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { openFolder = null }) { Text("Close") }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        openFolder = null
+                        viewModel.deleteFolder(currentFolder.id)
+                    }) { Text("Delete folder") }
+                }
+            )
+        }
+
+        // 5. Create Custom Folder Dialog
+        if (showCreateFolderDialog) {
+            var folderDraft by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { showCreateFolderDialog = false },
+                title = { Text("New Folder") },
+                text = {
+                    OutlinedTextField(
+                        value = folderDraft,
+                        onValueChange = { folderDraft = it },
+                        placeholder = { Text("Folder name (e.g. Games)") },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.createFolder(folderDraft)
+                            showCreateFolderDialog = false
+                        },
+                        enabled = folderDraft.isNotBlank()
+                    ) { Text("Create") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreateFolderDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        // 6. Wallpaper Target Picker Dialog
+        if (showWallpaperTargetDialog) {
+            AlertDialog(
+                onDismissRequest = { showWallpaperTargetDialog = false },
+                title = { Text("Set Wallpaper For") },
+                text = { Text("Choose where to apply your selected image:") },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            showWallpaperTargetDialog = false
+                            onPickWallpaper(WallpaperTarget.HOME)
+                        }) { Text("Home") }
+                        OutlinedButton(onClick = {
+                            showWallpaperTargetDialog = false
+                            onPickWallpaper(WallpaperTarget.LOCK)
+                        }) { Text("Lock") }
+                        Button(onClick = {
+                            showWallpaperTargetDialog = false
+                            onPickWallpaper(WallpaperTarget.BOTH)
+                        }) { Text("Both") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showWallpaperTargetDialog = false }) { Text("Cancel") }
+                }
+            )
+        }
+
+        // 7. App Long-Press Context Menu
         selectedAppForMenu?.let { app ->
             val isHidden = app.packageName in state.settings.hiddenPackages
+            val isPinnedHome = state.homeGridApps.any { it.packageName == app.packageName }
+            val isPinnedDock = state.dockApps.any { it.packageName == app.packageName }
             AlertDialog(
                 onDismissRequest = { selectedAppForMenu = null },
                 title = { Text(app.label) },
-                text = { Text(app.packageName, style = MaterialTheme.typography.bodySmall) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            app.packageName,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = {
+                                selectedAppForMenu = null
+                                viewModel.toggleHomePin(app.packageName)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (isPinnedHome) "Remove from Home" else "Pin to Home") }
+                        TextButton(
+                            onClick = {
+                                selectedAppForMenu = null
+                                viewModel.toggleDockPin(app.packageName)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (isPinnedDock) "Remove from Dock" else "Pin to Dock") }
+                        state.effectiveFolders.firstOrNull()?.let { firstFolder ->
+                            val inFolder = app.packageName in firstFolder.packageNames
+                            TextButton(
+                                onClick = {
+                                    selectedAppForMenu = null
+                                    viewModel.toggleAppInFolder(firstFolder.id, app.packageName)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(if (inFolder) "Remove from ${firstFolder.name}" else "Add to ${firstFolder.name}") }
+                        }
+                        TextButton(
+                            onClick = {
+                                selectedAppForMenu = null
+                                viewModel.toggleHiddenApp(app.packageName)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(if (isHidden) "Unhide from Vault" else "Hide in Vault") }
+                    }
+                },
                 confirmButton = {
                     TextButton(onClick = {
                         selectedAppForMenu = null
@@ -224,10 +436,6 @@ private fun GridLaunchRoot(
                 },
                 dismissButton = {
                     Row {
-                        TextButton(onClick = {
-                            selectedAppForMenu = null
-                            viewModel.toggleHiddenApp(app.packageName)
-                        }) { Text(if (isHidden) "Unhide" else "Hide") }
                         TextButton(onClick = {
                             selectedAppForMenu = null
                             LauncherPermissionsManager.openAppInfo(context, app.packageName)
@@ -243,14 +451,14 @@ private fun GridLaunchRoot(
             )
         }
 
-        // 5. On-Demand Permission Explanation Dialog
+        // 8. On-Demand Permission Explanation Dialog
         PermissionExplanationDialog(
             prompt = state.pendingPermissionPrompt,
             onDismiss = { viewModel.dismissPermissionPrompt() },
             onConfirm = { viewModel.confirmPermissionPrompt(it) }
         )
 
-        // 6. Lightweight Toast/Snackbar
+        // 9. Lightweight Toast/Snackbar
         state.toastMessage?.let { msg ->
             Snackbar(
                 modifier = Modifier
@@ -264,15 +472,19 @@ private fun GridLaunchRoot(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeScreenContent(
     state: LauncherUiState,
     viewModel: LauncherViewModel,
+    onOpenFolder: (DrawerFolder) -> Unit,
     onAppLongPress: (AppRecord) -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
-    val timeText = remember { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()) }
+    val context = LocalContext.current
+    val timeText = remember { SimpleDateFormat("h:mm", Locale.getDefault()).format(Date()) }
     val dateText = remember { SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date()) }
+    val pagerState = rememberPagerState(pageCount = { 2 })
 
     Column(
         modifier = Modifier
@@ -288,83 +500,400 @@ private fun HomeScreenContent(
             )
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // Minimal At-a-Glance Header
-        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)) {
-            Text(
-                timeText,
-                style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.Light),
-                color = Color.White
-            )
-            Text(
-                dateText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.85f)
-            )
-        }
-
-        // Home Grid
-        if (state.isIndexingApps) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
+        // Top Clock, Date & "Set default" pill
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(
+                modifier = Modifier.clickable {
+                    runCatching {
+                        context.startActivity(
+                            Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
             ) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                Text(
+                    timeText,
+                    style = MaterialTheme.typography.displayMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 42.sp
+                    ),
+                    color = Color.White
+                )
+                Text(
+                    dateText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.86f)
+                )
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(state.settings.columns),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 8.dp)
-            ) {
-                items(items = state.homeGridApps, key = { "home_${it.stableKey}" }) { app ->
-                    AppIconTile(
-                        app = app,
-                        badgeCount = state.badges[app.packageName]?.count ?: 0,
-                        textColor = Color.White,
-                        onClick = { viewModel.launchApp(app) },
-                        onLongClick = { onAppLongPress(app) }
+
+            if (!state.isDefaultLauncher) {
+                Surface(
+                    color = tokens.dockColor,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .border(1.dp, tokens.borderColor, RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable { LauncherPermissionsManager.openDefaultHomeSettings(context) }
+                ) {
+                    Text(
+                        "Set default",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.onScrimColor,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
             }
         }
 
-        // Bottom Dock + Drawer Trigger Pill
-        Surface(
-            color = tokens.scrimColor.copy(alpha = (state.settings.dockOpacity / 100f).coerceIn(0.4f, 0.92f)),
-            shape = RoundedCornerShape(26.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+        // Stacked Widget Card (matching preview Layer 1/2 card)
+        if (state.settings.showStackedWidget) {
+            Surface(
+                color = tokens.dockColor,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, tokens.borderColor, RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable { viewModel.flipStackLayer() }
             ) {
-                state.dockApps.forEach { app ->
-                    Box(modifier = Modifier.weight(1f)) {
-                        AppIconTile(
-                            app = app,
-                            badgeCount = state.badges[app.packageName]?.count ?: 0,
-                            showLabel = false,
-                            textColor = tokens.onScrimColor,
-                            onClick = { viewModel.launchApp(app) },
-                            onLongClick = { onAppLongPress(app) }
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    if (state.activeStackLayer == 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.CalendarToday,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    "At a Glance · $dateText",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = tokens.onScrimColor
+                                )
+                                Text(
+                                    "Battery ${state.controlPanelState.batteryPercent}% · Swipe top corners for panels",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.secondaryTextColor
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.BatteryStd,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    if (state.settings.lowEndPerformanceMode) "Performance Mode Active" else "Low-RAM Ready",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = tokens.onScrimColor
+                                )
+                                Text(
+                                    "${state.allApps.size} apps indexed · Tap to open settings",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.secondaryTextColor
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(tokens.borderColor)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Layers,
+                                contentDescription = null,
+                                tint = tokens.secondaryTextColor,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                "Layer ${state.activeStackLayer + 1}/2",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.secondaryTextColor
+                            )
+                        }
+                        Text(
+                            "Tap to flip stack",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.secondaryTextColor
                         )
                     }
                 }
-                IconButton(onClick = { viewModel.setOverlay(ActiveOverlay.DRAWER) }) {
-                    Icon(
-                        Icons.Rounded.Apps,
-                        contentDescription = "Open App Drawer",
-                        tint = MaterialTheme.colorScheme.primary
+            }
+        }
+
+        // Middle Area: Folders + Curated Home Pager (leaving breathing room for wallpaper)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.Center
+        ) {
+            if (state.isIndexingApps) {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxWidth()
+                ) { pageIdx ->
+                    if (pageIdx == 0) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            // 2x2 Mini-Folder Row (if any folders exist)
+                            if (state.effectiveFolders.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    state.effectiveFolders.take(state.settings.columns).forEach { folder ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            HomeFolderTile(
+                                                folder = folder,
+                                                allApps = state.allApps,
+                                                onClick = { onOpenFolder(folder) }
+                                            )
+                                        }
+                                    }
+                                    val blanks = (state.settings.columns - state.effectiveFolders.take(state.settings.columns).size).coerceAtLeast(0)
+                                    repeat(blanks) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+
+                            // Curated Home App Grid (rows of 4 icons)
+                            val chunked = state.homeGridApps.chunked(state.settings.columns)
+                            chunked.forEach { rowApps ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowApps.forEach { app ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            AppIconTile(
+                                                app = app,
+                                                badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                                textColor = Color.White,
+                                                onClick = { viewModel.launchApp(app) },
+                                                onLongClick = { onAppLongPress(app) }
+                                            )
+                                        }
+                                    }
+                                    repeat((state.settings.columns - rowApps.size).coerceAtLeast(0)) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val pageTwoApps = state.allApps
+                            .filter { it.packageName !in state.settings.hiddenPackages }
+                            .drop(6)
+                            .take(state.settings.columns * 2)
+                        val chunked = pageTwoApps.chunked(state.settings.columns)
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            chunked.forEach { rowApps ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowApps.forEach { app ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            AppIconTile(
+                                                app = app,
+                                                badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                                textColor = Color.White,
+                                                onClick = { viewModel.launchApp(app) },
+                                                onLongClick = { onAppLongPress(app) }
+                                            )
+                                        }
+                                    }
+                                    repeat((state.settings.columns - rowApps.size).coerceAtLeast(0)) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Page Dots + Search Pill + Dock + Bottom Hint
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            // Page Dots
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                repeat(2) { idx ->
+                    val selected = pagerState.currentPage == idx
+                    Box(
+                        modifier = Modifier
+                            .height(5.dp)
+                            .width(if (selected) 16.dp else 5.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Color.White else Color.White.copy(alpha = 0.45f))
+                    )
+                }
+            }
+
+            // Search Pill Bar + Settings Gear
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = tokens.dockColor,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .border(1.dp, tokens.borderColor, RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            viewModel.updateDrawerSearch("")
+                            viewModel.setOverlay(ActiveOverlay.DRAWER)
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "Search apps, vault, or settings",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.secondaryTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    color = tokens.dockColor,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .size(44.dp)
+                        .border(1.dp, tokens.borderColor, RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { viewModel.setOverlay(ActiveOverlay.SETTINGS) }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            tint = tokens.onScrimColor,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+
+            // Translucent 4-Slot Dock
+            if (state.settings.dockVisible) {
+                Surface(
+                    color = tokens.dockColor,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, tokens.borderColor, RoundedCornerShape(24.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        state.dockApps.forEach { app ->
+                            Box(modifier = Modifier.weight(1f)) {
+                                AppIconTile(
+                                    app = app,
+                                    badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                    showLabel = false,
+                                    textColor = tokens.onScrimColor,
+                                    onClick = { viewModel.launchApp(app) },
+                                    onLongClick = { onAppLongPress(app) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Hint Bar matching Web Preview
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Controls",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.clickable { viewModel.setActivePanel(SplitPanelTarget.CONTROLS) }
+                )
+                Box(
+                    modifier = Modifier
+                        .width(34.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.75f))
+                        .clickable { viewModel.setOverlay(ActiveOverlay.DRAWER) }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Drawer",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.clickable { viewModel.setOverlay(ActiveOverlay.DRAWER) }
+                    )
+                    Text(
+                        "Vault",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        modifier = Modifier.clickable { viewModel.setOverlay(ActiveOverlay.VAULT) }
                     )
                 }
             }
@@ -373,61 +902,512 @@ private fun HomeScreenContent(
 }
 
 @Composable
+private fun HomeFolderTile(
+    folder: DrawerFolder,
+    allApps: List<AppRecord>,
+    onClick: () -> Unit
+) {
+    val tokens = LocalGridLaunchTokens.current
+    val byPkg = remember(allApps) { allApps.associateBy { it.packageName } }
+    val miniApps = remember(folder.packageNames, byPkg) {
+        folder.packageNames.mapNotNull { byPkg[it] }.take(4)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            color = tokens.dockColor,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .size(52.dp)
+                .border(1.dp, tokens.borderColor, RoundedCornerShape(16.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                for (row in 0..1) {
+                    Row(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (col in 0..1) {
+                            val item = miniApps.getOrNull(row * 2 + col)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (item != null) {
+                                    Text(
+                                        item.label.take(1).uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            folder.name,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun HomeLayoutBottomSheet(
+    isDefaultLauncher: Boolean,
+    showStackedWidget: Boolean,
+    onDismiss: () -> Unit,
+    onWallpaper: () -> Unit,
+    onToggleWidget: () -> Unit,
+    onSettings: () -> Unit,
+    onSetDefault: () -> Unit
+) {
+    val tokens = LocalGridLaunchTokens.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.35f))
+            .clickable(onClick = onDismiss)
+    ) {
+        Surface(
+            color = tokens.drawerBackgroundColor,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .border(1.dp, tokens.borderColor, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clickable(enabled = false) {}
+                .navigationBarsPadding()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(tokens.borderColor)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Home layout",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = tokens.onScrimColor
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = "Close",
+                            tint = tokens.secondaryTextColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HomeSheetTile(
+                        icon = Icons.Rounded.Wallpaper,
+                        label = "Wallpaper",
+                        highlighted = false,
+                        onClick = onWallpaper,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HomeSheetTile(
+                        icon = Icons.Rounded.Widgets,
+                        label = if (showStackedWidget) "Hide widget" else "Show widget",
+                        highlighted = false,
+                        onClick = onToggleWidget,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HomeSheetTile(
+                        icon = Icons.Rounded.Settings,
+                        label = "Launcher settings",
+                        highlighted = false,
+                        onClick = onSettings,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HomeSheetTile(
+                        icon = Icons.Rounded.Check,
+                        label = if (isDefaultLauncher) "Default active" else "Set as default",
+                        highlighted = !isDefaultLauncher,
+                        onClick = onSetDefault,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeSheetTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalGridLaunchTokens.current
+    val bg = if (highlighted) MaterialTheme.colorScheme.primary else tokens.cardColor
+    val fg = if (highlighted) MaterialTheme.colorScheme.onPrimary else tokens.onScrimColor
+
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(18.dp),
+        modifier = modifier
+            .height(74.dp)
+            .border(1.dp, tokens.borderColor, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.height(6.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun AppDrawerOverlay(
     state: LauncherUiState,
     viewModel: LauncherViewModel,
+    onOpenFolder: (DrawerFolder) -> Unit,
+    onCreateFolder: () -> Unit,
     onAppLongPress: (AppRecord) -> Unit,
     onClose: () -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
+    val gridState = rememberLazyGridState()
+    val coroutineScope = rememberCoroutineScope()
+    val apps = state.visibleDrawerApps
+    val activeLetters = remember(apps) {
+        apps.mapNotNull { it.label.firstOrNull()?.uppercaseChar()?.toString() }.toSet()
+    }
+    var dragDownY by remember { mutableStateOf(0f) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(tokens.scrimColor)
+            .background(tokens.drawerBackgroundColor)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(top = 8.dp, start = 14.dp, end = 6.dp, bottom = 8.dp)
     ) {
-        // Clean Drawer Search Header (No vault lock icon in top right)
+        // Top Drag Handle (swipe down here to close drawer)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount ->
+                            dragDownY += dragAmount
+                            if (dragDownY > 110f) {
+                                dragDownY = 0f
+                                onClose()
+                            }
+                        },
+                        onDragEnd = { dragDownY = 0f },
+                        onDragCancel = { dragDownY = 0f }
+                    )
+                }
+                .padding(bottom = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(36.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(tokens.borderColor)
+            )
+        }
+
+        // Top Search Bar + New Folder Button (NO vault lock icon in top right!)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedTextField(
                 value = state.drawerSearchQuery,
                 onValueChange = { viewModel.updateDrawerSearch(it) },
-                placeholder = { Text("Search apps...") },
+                placeholder = { Text("Search installed apps") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = if (state.drawerSearchQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { viewModel.updateDrawerSearch("") }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.weight(1f)
             )
-            IconButton(onClick = { viewModel.setOverlay(ActiveOverlay.SETTINGS) }) {
-                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = tokens.onScrimColor)
-            }
-            IconButton(onClick = onClose) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close Drawer", tint = tokens.onScrimColor)
+            Surface(
+                color = tokens.cardColor,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .size(48.dp)
+                    .border(1.dp, tokens.borderColor, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onCreateFolder)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Rounded.CreateNewFolder,
+                        contentDescription = "New folder",
+                        tint = tokens.onScrimColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(state.settings.columns),
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 24.dp)
+        // Sort & Categories Bar (A-Z | Recent | Usage ... Categories)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            items(items = state.visibleDrawerApps, key = { it.stableKey }) { app ->
-                AppIconTile(
-                    app = app,
-                    badgeCount = state.badges[app.packageName]?.count ?: 0,
-                    textColor = tokens.onScrimColor,
-                    onClick = { viewModel.launchApp(app) },
-                    onLongClick = { onAppLongPress(app) }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("az" to "A-Z", "recent" to "Recent", "usage" to "Usage").forEach { (id, label) ->
+                    val selected = state.settings.drawerSortMode == id
+                    Surface(
+                        color = if (selected) tokens.cardColor else Color.Transparent,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .border(
+                                1.dp,
+                                if (selected) tokens.borderColor else Color.Transparent,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { viewModel.setDrawerSortMode(id) }
+                    ) {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) tokens.onScrimColor else tokens.secondaryTextColor,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = if (state.settings.drawerShowCategories) MaterialTheme.colorScheme.primary else tokens.cardColor,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .border(1.dp, tokens.borderColor, RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { viewModel.toggleDrawerCategories() }
+            ) {
+                Text(
+                    "Categories",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.settings.drawerShowCategories) MaterialTheme.colorScheme.onPrimary else tokens.onScrimColor,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Main Drawer Content + Right-Edge A-Z Fast Scroller
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(state.settings.columns),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                if (state.effectiveFolders.isNotEmpty() && state.drawerSearchQuery.isBlank()) {
+                    item(span = { GridItemSpan(state.settings.columns) }, key = "folders_hdr") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Custom folders · ${state.effectiveFolders.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.secondaryTextColor
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(items = state.effectiveFolders, key = { it.id }) { folder ->
+                                    Surface(
+                                        color = tokens.cardColor,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .border(1.dp, tokens.borderColor, RoundedCornerShape(14.dp))
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { onOpenFolder(folder) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Folder,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Column {
+                                                Text(
+                                                    folder.name,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = tokens.onScrimColor
+                                                )
+                                                Text(
+                                                    "${folder.packageNames.size} apps",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.secondaryTextColor
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (state.settings.drawerShowCategories && state.drawerSearchQuery.isBlank()) {
+                    val userApps = apps.filter { !it.isSystemApp }
+                    val systemApps = apps.filter { it.isSystemApp }
+                    if (userApps.isNotEmpty()) {
+                        item(span = { GridItemSpan(state.settings.columns) }, key = "cat_user") {
+                            Text("Installed (${userApps.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        items(items = userApps, key = { "u_${it.stableKey}" }) { app ->
+                            AppIconTile(
+                                app = app,
+                                badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                textColor = tokens.onScrimColor,
+                                onClick = { viewModel.launchApp(app) },
+                                onLongClick = { onAppLongPress(app) }
+                            )
+                        }
+                    }
+                    if (systemApps.isNotEmpty()) {
+                        item(span = { GridItemSpan(state.settings.columns) }, key = "cat_sys") {
+                            Text("System (${systemApps.size})", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        items(items = systemApps, key = { "s_${it.stableKey}" }) { app ->
+                            AppIconTile(
+                                app = app,
+                                badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                textColor = tokens.onScrimColor,
+                                onClick = { viewModel.launchApp(app) },
+                                onLongClick = { onAppLongPress(app) }
+                            )
+                        }
+                    }
+                } else {
+                    items(items = apps, key = { it.stableKey }) { app ->
+                        AppIconTile(
+                            app = app,
+                            badgeCount = state.badges[app.packageName]?.count ?: 0,
+                            textColor = tokens.onScrimColor,
+                            onClick = { viewModel.launchApp(app) },
+                            onLongClick = { onAppLongPress(app) }
+                        )
+                    }
+                }
+            }
+
+            // Right-Edge A-Z Alphabet Fast Scroller
+            Column(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(start = 2.dp),
+                verticalArrangement = Arrangement.SpaceEvenly,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                ALPHABET_INDEX.forEach { letter ->
+                    val hasApps = letter in activeLetters
+                    Text(
+                        text = letter,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = if (hasApps) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (hasApps) tokens.onScrimColor else tokens.secondaryTextColor.copy(alpha = 0.35f),
+                        modifier = Modifier
+                            .clickable(enabled = hasApps) {
+                                val targetIdx = apps.indexOfFirst {
+                                    it.label.startsWith(letter, ignoreCase = true)
+                                }
+                                if (targetIdx >= 0) {
+                                    val headerOffset = if (state.effectiveFolders.isNotEmpty() && state.drawerSearchQuery.isBlank()) 1 else 0
+                                    coroutineScope.launch {
+                                        gridState.animateScrollToItem(targetIdx + headerOffset)
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 4.dp)
+                    )
+                }
             }
         }
     }
@@ -466,15 +1446,13 @@ private fun AppIconTile(
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = app.label,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                    modifier = Modifier.size(48.dp)
                 )
             } else {
                 Box(
                     modifier = Modifier
                         .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
@@ -515,69 +1493,4 @@ private fun AppIconTile(
             )
         }
     }
-}
-
-@Composable
-private fun HomeActionDialog(
-    onDismiss: () -> Unit,
-    onWallpaper: () -> Unit,
-    onSettings: () -> Unit,
-    onVault: () -> Unit,
-    onControlPanel: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("GridLaunch Home") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onWallpaper)
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Rounded.Wallpaper, contentDescription = null)
-                    Text("Change Wallpaper")
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onControlPanel)
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Rounded.Apps, contentDescription = null)
-                    Text("Open Control Panel")
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onVault)
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null)
-                    Text("Open Hidden Apps Vault")
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onSettings)
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Rounded.Settings, contentDescription = null)
-                    Text("Launcher Settings")
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
-    )
 }
