@@ -78,12 +78,21 @@
             android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustResize">
 
-            <intent-filter android:priority="1">
+            <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+        </activity>
 
+        <!-- Dedicated app-icon launcher entry so tapping GridLaunch opens Home once, then Launcher Settings -->
+        <activity
+            android:name=".LauncherEntryActivity"
+            android:directBootAware="true"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

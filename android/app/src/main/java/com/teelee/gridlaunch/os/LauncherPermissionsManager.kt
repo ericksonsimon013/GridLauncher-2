@@ -114,6 +114,21 @@ object LauncherPermissionsManager {
         )
     }
 
+    fun buildRequestHomeRoleIntent(context: Context): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        return runCatching {
+            val roleManager = context.getSystemService(RoleManager::class.java)
+            if (roleManager != null &&
+                roleManager.isRoleAvailable(RoleManager.ROLE_HOME) &&
+                !roleManager.isRoleHeld(RoleManager.ROLE_HOME)
+            ) {
+                roleManager.createRequestRoleIntent(RoleManager.ROLE_HOME)
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
     fun openDefaultHomeSettings(context: Context) {
         runCatching {
             context.startActivity(

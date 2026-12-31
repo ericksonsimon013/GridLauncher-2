@@ -192,6 +192,25 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            val roleHomeLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) {
+                vm.syncSystemStates()
+                if (!LauncherPermissionsManager.isDefaultLauncher(this@MainActivity)) {
+                    LauncherPermissionsManager.openDefaultHomeSettings(this@MainActivity)
+                }
+            }
+
+            val requestDefaultHome: () -> Unit = {
+                val roleIntent = LauncherPermissionsManager.buildRequestHomeRoleIntent(this@MainActivity)
+                if (roleIntent != null) {
+                    runCatching { roleHomeLauncher.launch(roleIntent) }
+                        .onFailure { LauncherPermissionsManager.openDefaultHomeSettings(this@MainActivity) }
+                } else {
+                    LauncherPermissionsManager.openDefaultHomeSettings(this@MainActivity)
+                }
+            }
+
             val batterySaverSuspending = state.isPowerSaveActive && state.settings.respectBatterySaver
             GridLaunchTheme(
                 mode = state.themeMode,
@@ -205,7 +224,8 @@ class MainActivity : FragmentActivity() {
                     onPickWallpaper = { target ->
                         pendingWallpaperTarget = target
                         wallpaperPicker.launch(arrayOf("image/*"))
-                    }
+                    },
+                    onRequestDefaultHome = requestDefaultHome
                 )
             }
         }
@@ -230,18 +250,21 @@ class MainActivity : FragmentActivity() {
                 return
             }
         }
+        val fromIcon = intent?.getBooleanExtra(EXTRA_FROM_LAUNCHER_ICON, false) == true ||
+            intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true
         if (intent?.hasCategory(Intent.CATEGORY_HOME) == true) {
             vm.onHomeIntentReceived()
-        } else if (intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true &&
-            !intent.getBooleanExtra(EXTRA_LAUNCHER_HANDLED, false)
+        } else if (fromIcon &&
+            intent?.getBooleanExtra(EXTRA_LAUNCHER_HANDLED, false) != true
         ) {
-            intent.putExtra(EXTRA_LAUNCHER_HANDLED, true)
+            intent?.putExtra(EXTRA_LAUNCHER_HANDLED, true)
             vm.onGridLaunchIconTapped(fromExternalLauncherIntent = true)
         }
     }
 
-    private companion object {
-        const val EXTRA_LAUNCHER_HANDLED = "gridlaunch_launcher_intent_handled"
+    companion object {
+        const val EXTRA_FROM_LAUNCHER_ICON = "gridlaunch_from_launcher_icon"
+        private const val EXTRA_LAUNCHER_HANDLED = "gridlaunch_launcher_intent_handled"
     }
 
     override fun onStart() {
@@ -282,7 +305,8 @@ class MainActivity : FragmentActivity() {
 private fun GridLaunchRoot(
     state: LauncherUiState,
     viewModel: LauncherViewModel,
-    onPickWallpaper: (WallpaperTarget) -> Unit
+    onPickWallpaper: (WallpaperTarget) -> Unit,
+    onRequestDefaultHome: () -> Unit
 ) {
     val context = LocalContext.current
     val appRepo = viewModel.appIndexRepository
@@ -390,6 +414,7 @@ private fun GridLaunchRoot(
                 appIndexRepository = appRepo,
                 iconShape = iconShapeSpec,
                 onPagerProgress = { wallpaperParallaxFraction = it },
+                onRequestDefaultHome = onRequestDefaultHome,
                 onOpenFolder = { openFolder = it },
                 onAppLongPress = { selectedAppForMenu = it }
             )
@@ -412,7 +437,7 @@ private fun GridLaunchRoot(
                 onSettings = { viewModel.setOverlay(ActiveOverlay.SETTINGS) },
                 onSetDefault = {
                     viewModel.setOverlay(ActiveOverlay.NONE)
-                    LauncherPermissionsManager.openDefaultHomeSettings(context)
+                    onRequestDefaultHome()
                 }
             )
             ActiveOverlay.DRAWER -> AppDrawerOverlay(
@@ -429,6 +454,7 @@ private fun GridLaunchRoot(
                 state = state,
                 viewModel = viewModel,
                 onPickWallpaper = onPickWallpaper,
+                onRequestDefaultHome = onRequestDefaultHome,
                 onBack = { viewModel.setOverlay(ActiveOverlay.NONE) }
             )
             ActiveOverlay.VAULT -> HiddenVaultScreen(
@@ -766,6 +792,7 @@ private fun HomeScreenContent(
     appIndexRepository: AppIndexRepository,
     iconShape: Shape,
     onPagerProgress: (Float) -> Unit,
+    onRequestDefaultHome: () -> Unit,
     onOpenFolder: (DrawerFolder) -> Unit,
     onAppLongPress: (AppRecord) -> Unit
 ) {
@@ -866,7 +893,7 @@ private fun HomeScreenContent(
                         .clip(pillShape)
                         .background(tokens.dockColor, pillShape)
                         .border(1.dp, tokens.borderColor, pillShape)
-                        .clickable { LauncherPermissionsManager.openDefaultHomeSettings(context) }
+                        .clickable { onRequestDefaultHome() }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Text(

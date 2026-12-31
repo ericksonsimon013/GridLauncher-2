@@ -67,6 +67,7 @@ fun LauncherSettingsScreen(
     state: LauncherUiState,
     viewModel: LauncherViewModel,
     onPickWallpaper: (WallpaperTarget) -> Unit,
+    onRequestDefaultHome: () -> Unit,
     onBack: () -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
@@ -852,10 +853,13 @@ fun LauncherSettingsScreen(
         // Section 7: System Integration & About
         SettingsCard(title = "System Permissions & About") {
             OutlinedButton(
-                onClick = { LauncherPermissionsManager.openDefaultHomeSettings(context) },
+                onClick = onRequestDefaultHome,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Set GridLaunch as Default Home App")
+                Text(
+                    if (state.isDefaultLauncher) "Default Home App (GridLaunch Active)"
+                    else "Set GridLaunch as Default Home App"
+                )
             }
             OutlinedButton(
                 onClick = { viewModel.requestNotificationAccessPrompt() },
