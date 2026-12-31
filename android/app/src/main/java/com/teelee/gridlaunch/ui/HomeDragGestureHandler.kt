@@ -56,16 +56,19 @@ fun Modifier.homeBlankSpaceGestures(
             var totalDrag = Offset.Zero
             var cancelled = false
             val released = withTimeoutOrNull(longPressTimeoutMs) {
-                while (true) {
+                var active = true
+                while (active) {
                     val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull true
-                    if (!change.pressed) return@withTimeoutOrNull true
-                    totalDrag += change.positionChangeIgnoreConsumed()
-                    if (hypot(totalDrag.x, totalDrag.y) > touchSlop) {
-                        cancelled = true
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null || !change.pressed) {
+                        active = false
+                    } else {
+                        totalDrag += change.positionChangeIgnoreConsumed()
+                        if (hypot(totalDrag.x, totalDrag.y) > touchSlop) {
+                            cancelled = true
+                        }
                     }
                 }
-                @Suppress("UNREACHABLE_CODE")
                 true
             }
 
