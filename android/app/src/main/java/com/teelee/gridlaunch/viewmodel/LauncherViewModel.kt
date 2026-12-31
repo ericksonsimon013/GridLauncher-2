@@ -27,6 +27,7 @@ import com.teelee.gridlaunch.os.ControlPanelManager
 import com.teelee.gridlaunch.os.ControlPanelState
 import com.teelee.gridlaunch.os.ControlPanelTileLibrary
 import com.teelee.gridlaunch.os.ControlTileSpec
+import com.teelee.gridlaunch.os.DirectBootHelper
 import com.teelee.gridlaunch.os.GridLockAccessibilityService
 import com.teelee.gridlaunch.os.GridNotificationListener
 import com.teelee.gridlaunch.os.LauncherPermissionsManager
@@ -43,6 +44,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -110,6 +112,8 @@ data class LauncherUiState(
     val hiddenControlTiles: List<ControlTileSpec> = emptyList()
 )
 
+private const val SELF_LAUNCHER_PKG = "com.teelee.gridlaunch"
+
 private fun LauncherUiState.recomputeAppSlices(): LauncherUiState {
     val hiddenSet = settings.hiddenPackages
     val nonHidden = if (hiddenSet.isEmpty()) allApps else allApps.filter { it.packageName !in hiddenSet }
@@ -122,7 +126,10 @@ private fun LauncherUiState.recomputeAppSlices(): LauncherUiState {
 
     val homeSlotBudget = (settings.columns * (settings.rows - 2).coerceAtLeast(2)).coerceIn(6, 16)
     val computedHome = computeHomeGridApps(nonHidden, nonHiddenByPkg, settings.homePackages, dockSet, homeSlotBudget)
-    val pageTwo = nonHidden.drop(homeSlotBudget).take((settings.columns * 2).coerceAtLeast(4))
+    val homeSet = computedHome.mapTo(HashSet()) { it.packageName }
+    val pageTwo = nonHidden
+        .filter { it.packageName != SELF_LAUNCHER_PKG && it.packageName !in dockSet && it.packageName !in homeSet }
+        .take((settings.columns * 2).coerceAtLeast(4))
 
     val computedFolders = computeEffectiveFolders(nonHidden, settings)
 
@@ -203,8 +210,9 @@ private fun computeDockApps(
         listOf("camera")
     )
     val chosen = ArrayList<AppRecord>(4)
+    val autoPool = available.filter { it.packageName != SELF_LAUNCHER_PKG }
     preferredMatchers.forEach { keywords ->
-        val match = available.firstOrNull { app ->
+        val match = autoPool.firstOrNull { app ->
             app !in chosen && keywords.any { kw ->
                 app.label.contains(kw, ignoreCase = true) ||
                     app.packageName.contains(kw, ignoreCase = true)
@@ -212,7 +220,7 @@ private fun computeDockApps(
         }
         if (match != null) chosen += match
     }
-    available.forEach { app ->
+    autoPool.forEach { app ->
         if (chosen.size < 4 && app !in chosen) chosen += app
     }
     return chosen.take(4)
@@ -229,21 +237,21 @@ private fun computeHomeGridApps(
     if (savedHomePackages.isNotEmpty()) {
         return savedHomePackages.mapNotNull { byPkg[it] }
     }
+    val autoPool = available.filter { it.packageName != SELF_LAUNCHER_PKG && it.packageName !in dockSet }
     val keywords = listOf("photos", "gallery", "keep", "notes", "calendar", "files", "clock", "calculator", "play store", "gmail")
     val picked = ArrayList<AppRecord>(maxCount)
     val defaultTarget = maxCount.coerceAtMost(8)
     keywords.forEach { kw ->
         if (picked.size < defaultTarget) {
-            val match = available.firstOrNull { app ->
-                app.packageName !in dockSet &&
-                    app !in picked &&
+            val match = autoPool.firstOrNull { app ->
+                app !in picked &&
                     (app.label.contains(kw, ignoreCase = true) || app.packageName.contains(kw, ignoreCase = true))
             }
             if (match != null) picked += match
         }
     }
-    available.forEach { app ->
-        if (picked.size < defaultTarget && app.packageName !in dockSet && app !in picked) picked += app
+    autoPool.forEach { app ->
+        if (picked.size < defaultTarget && app !in picked) picked += app
     }
     return picked
 }
@@ -291,7 +299,15 @@ class LauncherViewModel(
     private var wallpaperDecodeJob: Job? = null
 
     init {
+        val defaultSettings = PersistedLauncherSettings()
+        refreshBuiltInBackdrop(defaultSettings.wallpaperPresetId, defaultSettings.lowEndPerformanceMode)
+
         viewModelScope.launch {
+            if (!DirectBootHelper.isUnlocked.value) {
+                DirectBootHelper.isUnlocked.filter { it }.first()
+                refreshInstalledAppsAsync(force = true)
+                syncSystemStates()
+            }
             preferencesStore.settingsFlow.collect { prefs ->
                 _uiState.update { current ->
                     current.copy(
@@ -300,6 +316,10 @@ class LauncherViewModel(
                     ).recomputeAppSlices().recomputeControlTiles()
                 }
                 refreshBuiltInBackdrop(prefs.wallpaperPresetId, prefs.lowEndPerformanceMode)
+                syncBuiltInWallpaperToSystemHomeIfNeeded(
+                    presetId = prefs.wallpaperPresetId,
+                    lastSyncedPreset = prefs.lastSyncedSystemWallpaperPreset
+                )
             }
         }
         viewModelScope.launch {
@@ -319,6 +339,18 @@ class LauncherViewModel(
         }
         refreshInstalledAppsAsync(force = true)
         syncSystemStates()
+    }
+
+    private var syncWallpaperAttemptedForPreset: String? = null
+
+    private fun syncBuiltInWallpaperToSystemHomeIfNeeded(presetId: String, lastSyncedPreset: String) {
+        if (presetId == "system" || presetId == lastSyncedPreset || presetId == syncWallpaperAttemptedForPreset) return
+        val resId = WallpaperCatalog.find(presetId).drawableResId ?: return
+        syncWallpaperAttemptedForPreset = presetId
+        viewModelScope.launch {
+            wallpaperSetterManager.applyBuiltInToSystem(resId, WallpaperTarget.HOME)
+                .onSuccess { preferencesStore.setLastSyncedSystemWallpaperPreset(presetId) }
+        }
     }
 
     private fun refreshBuiltInBackdrop(presetId: String, lowEndMode: Boolean) {
@@ -363,9 +395,20 @@ class LauncherViewModel(
             val (panelState, checklist, defaultHome) = withContext(Dispatchers.Default) {
                 Triple(
                     controlPanelManager.readCurrentState(),
-                    LauncherPermissionsManager.readChecklistStatus(appContext),
-                    LauncherPermissionsManager.isDefaultLauncher(appContext)
+                    runCatching { LauncherPermissionsManager.readChecklistStatus(appContext) }
+                        .getOrDefault(PermissionChecklistStatus()),
+                    runCatching { LauncherPermissionsManager.isDefaultLauncher(appContext) }
+                        .getOrDefault(true)
                 )
+            }
+            if (!DirectBootHelper.isUserUnlocked(appContext)) {
+                _uiState.update { current ->
+                    current.copy(
+                        controlPanelState = panelState,
+                        isDefaultLauncher = defaultHome
+                    )
+                }
+                return@launch
             }
             val currentSettings = preferencesStore.settingsFlow.first()
             val shouldAutoOpenOnboarding = defaultHome &&
@@ -396,8 +439,41 @@ class LauncherViewModel(
     }
 
     fun launchApp(app: AppRecord) {
+        if (app.packageName == appContext.packageName) {
+            onGridLaunchIconTapped(fromExternalLauncherIntent = false)
+            return
+        }
         if (!appIndexRepository.launchApp(app)) {
             showToast("Unable to open ${app.label}")
+        }
+    }
+
+    fun onGridLaunchIconTapped(fromExternalLauncherIntent: Boolean) {
+        viewModelScope.launch {
+            if (!DirectBootHelper.isUserUnlocked(appContext)) return@launch
+            if (!fromExternalLauncherIntent) {
+                preferencesStore.markFirstIconLaunchCompleted(true)
+                setOverlay(ActiveOverlay.SETTINGS)
+                return@launch
+            }
+            val prefs = preferencesStore.settingsFlow.first()
+            if (!prefs.hasCompletedFirstIconLaunch) {
+                preferencesStore.markFirstIconLaunchCompleted(true)
+                // First open after fresh install: leave Home screen as it is now
+            } else {
+                setOverlay(ActiveOverlay.SETTINGS)
+            }
+        }
+    }
+
+    fun onHomeIntentReceived() {
+        _uiState.update { current ->
+            current.copy(
+                activeOverlay = ActiveOverlay.NONE,
+                activePanel = SplitPanelTarget.NONE,
+                isEditingControlPanel = false,
+                isVaultUnlocked = false
+            )
         }
     }
 
@@ -775,13 +851,62 @@ class LauncherViewModel(
         viewModelScope.launch { preferencesStore.toggleHiddenPackage(packageName) }
     }
 
+    fun setIconPaddingPx(paddingPx: Int) {
+        viewModelScope.launch { preferencesStore.setIconPaddingPx(paddingPx) }
+    }
+
+    fun setDockOpacity(opacityPercent: Int) {
+        viewModelScope.launch { preferencesStore.setDockOpacity(opacityPercent) }
+    }
+
+    fun setDrawerOpacity(opacityPercent: Int) {
+        viewModelScope.launch { preferencesStore.setDrawerOpacity(opacityPercent) }
+    }
+
+    fun setBadgeStyle(style: String) {
+        viewModelScope.launch { preferencesStore.setBadgeStyle(style) }
+    }
+
+    fun setAnimationSpeed(speed: String) {
+        viewModelScope.launch { preferencesStore.setAnimationSpeed(speed) }
+    }
+
+    fun setShowStatusBar(show: Boolean) {
+        viewModelScope.launch { preferencesStore.setShowStatusBar(show) }
+    }
+
+    fun setForceDarkStatusIcons(darkIcons: Boolean) {
+        viewModelScope.launch { preferencesStore.setForceDarkStatusIcons(darkIcons) }
+    }
+
+    fun setHomeButtonAction(action: String) {
+        viewModelScope.launch { preferencesStore.setHomeButtonAction(action) }
+    }
+
+    fun setWallpaperParallax(enabled: Boolean) {
+        viewModelScope.launch { preferencesStore.setWallpaperParallax(enabled) }
+    }
+
+    fun setVoiceBubbleEdge(edge: String) {
+        viewModelScope.launch { preferencesStore.setVoiceBubbleEdge(edge) }
+    }
+
     fun selectBuiltInWallpaper(presetId: String, applyToSystemTarget: WallpaperTarget? = null) {
         viewModelScope.launch {
             preferencesStore.setWallpaperPresetId(presetId)
             val preset = WallpaperCatalog.find(presetId)
-            if (applyToSystemTarget != null && preset.drawableResId != null) {
-                wallpaperSetterManager.applyBuiltInToSystem(preset.drawableResId, applyToSystemTarget)
-                    .onSuccess { showToast("${preset.title} applied (${applyToSystemTarget.name.lowercase()})") }
+            val effectiveTarget = applyToSystemTarget ?: if (preset.drawableResId != null) WallpaperTarget.HOME else null
+            if (effectiveTarget != null && preset.drawableResId != null) {
+                syncWallpaperAttemptedForPreset = presetId
+                wallpaperSetterManager.applyBuiltInToSystem(preset.drawableResId, effectiveTarget)
+                    .onSuccess {
+                        preferencesStore.setLastSyncedSystemWallpaperPreset(presetId)
+                        if (applyToSystemTarget != null) {
+                            showToast("${preset.title} applied (${applyToSystemTarget.name.lowercase()})")
+                        } else {
+                            showToast("Wallpaper set to ${preset.title}")
+                        }
+                    }
                     .onFailure { showToast("Wallpaper preview updated") }
             } else {
                 showToast("Wallpaper set to ${preset.title}")
@@ -794,6 +919,7 @@ class LauncherViewModel(
             wallpaperSetterManager.applyFromUri(uri, target)
                 .onSuccess {
                     preferencesStore.setWallpaperPresetId("system")
+                    preferencesStore.setLastSyncedSystemWallpaperPreset("system")
                     showToast("Custom wallpaper applied (${target.name.lowercase()})")
                 }
                 .onFailure { showToast("Could not set wallpaper") }
@@ -808,12 +934,30 @@ class LauncherViewModel(
             put("wallpaperPresetId", s.wallpaperPresetId)
             put("columns", s.columns)
             put("rows", s.rows)
+            put("iconPaddingPx", s.iconPaddingPx)
             put("iconShape", s.iconShape)
             put("iconSizeDp", s.iconSizeDp)
             put("showAppLabels", s.showAppLabels)
             put("dockVisible", s.dockVisible)
+            put("dockOpacity", s.dockOpacity)
+            put("drawerOpacity", s.drawerOpacity)
+            put("drawerSortMode", s.drawerSortMode)
+            put("drawerShowCategories", s.drawerShowCategories)
+            put("showStackedWidget", s.showStackedWidget)
+            put("badgeStyle", s.badgeStyle)
+            put("homeButtonAction", s.homeButtonAction)
+            put("animationSpeed", s.animationSpeed)
+            put("showStatusBar", s.showStatusBar)
+            put("forceDarkStatusIcons", s.forceDarkStatusIcons)
+            put("wallpaperParallax", s.wallpaperParallax)
             put("lowEndPerformanceMode", s.lowEndPerformanceMode)
             put("vaultGestureMode", s.vaultGestureMode)
+            put("lockBgStyle", s.lockBgStyle)
+            put("lockAccentPreset", s.lockAccentPreset)
+            put("lockKeypadStyle", s.lockKeypadStyle)
+            put("lockShowClock", s.lockShowClock)
+            put("lockGreetingText", s.lockGreetingText)
+            put("lockBiometricLayout", s.lockBiometricLayout)
             put("homePackages", s.homePackages.joinToString(","))
             put("dockPackages", s.dockPackages.joinToString(","))
             put("hiddenPackages", JSONArray(s.hiddenPackages.toList()))

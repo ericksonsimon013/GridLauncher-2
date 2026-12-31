@@ -3,6 +3,7 @@ package com.teelee.gridlaunch
 import android.app.Application
 import android.content.ComponentCallbacks2
 import com.teelee.gridlaunch.os.BatterySaverMonitor
+import com.teelee.gridlaunch.os.DirectBootHelper
 import com.teelee.gridlaunch.widgets.IconBitmapCache
 
 /**
@@ -18,6 +19,7 @@ class GridLaunchApp : Application() {
         super.onCreate()
         // Sized specifically for 720x1600 (270 ppi): ~6 MB cap max
         iconCache = IconBitmapCache(maxBytes = 6 * 1024 * 1024)
+        DirectBootHelper.init(this)
         BatterySaverMonitor.init(this)
     }
 

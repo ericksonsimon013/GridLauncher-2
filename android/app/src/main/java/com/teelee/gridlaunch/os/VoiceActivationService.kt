@@ -274,6 +274,7 @@ class VoiceActivationService : Service() {
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
                 putExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE, "voice_setup")
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT

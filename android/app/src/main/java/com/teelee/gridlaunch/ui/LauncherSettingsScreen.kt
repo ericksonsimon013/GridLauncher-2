@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -74,6 +75,8 @@ fun LauncherSettingsScreen(
 
     var newPinInput by remember { mutableStateOf("") }
     var confirmPinInput by remember { mutableStateOf("") }
+    var wakePhraseInput by remember(settings.voiceWakePhrase) { mutableStateOf(settings.voiceWakePhrase) }
+    var lockGreetingInput by remember(settings.lockGreetingText) { mutableStateOf(settings.lockGreetingText) }
     val pinMismatch = confirmPinInput.isNotEmpty() && newPinInput != confirmPinInput
     val canSavePin = newPinInput.length == 4 && newPinInput == confirmPinInput
 
@@ -135,8 +138,8 @@ fun LauncherSettingsScreen(
             Text("Launcher Settings", style = MaterialTheme.typography.titleLarge, color = tokens.onScrimColor)
         }
 
-        // Section 1: Device Performance Profile (Low-End vs High-End)
-        SettingsCard(title = "Device Performance Profile") {
+        // Section 1: Device Performance & Motion
+        SettingsCard(title = "Performance & Motion") {
             Text(
                 "Tune GridLaunch for your phone's CPU & RAM:",
                 style = MaterialTheme.typography.bodySmall,
@@ -171,6 +174,25 @@ fun LauncherSettingsScreen(
                     checked = settings.useRealtimeBlur,
                     onCheckedChange = { viewModel.setRealtimeBlur(it) }
                 )
+            }
+
+            Text("Animation Speed", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "instant" to "Instant",
+                    "fast" to "Fast",
+                    "normal" to "Normal",
+                    "relaxed" to "Smooth"
+                ).forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.animationSpeed == id,
+                        onClick = { viewModel.setAnimationSpeed(id) },
+                        label = { Text(label) }
+                    )
+                }
             }
         }
 
@@ -209,6 +231,36 @@ fun LauncherSettingsScreen(
                 )
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = wakePhraseInput,
+                    onValueChange = { wakePhraseInput = it },
+                    label = { Text("Custom Wake Phrase") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        viewModel.setVoiceWakePhrase(wakePhraseInput)
+                        viewModel.showToast("Wake phrase saved")
+                    },
+                    enabled = wakePhraseInput.isNotBlank()
+                ) {
+                    Text("Save")
+                }
+            }
+
+            SettingsToggleRow(
+                title = "Speak Voice Replies Aloud",
+                subtitle = "Use device speech output when confirming actions or reading notifications",
+                checked = settings.voiceSpeakResponses,
+                onCheckedChange = { viewModel.setVoiceSpeakResponses(it) }
+            )
+
             SettingsToggleRow(
                 title = "Respect Battery Saver",
                 subtitle = "Pause hands-free listening, bubble idle fade & blur when Battery Saver turns ON",
@@ -238,6 +290,17 @@ fun LauncherSettingsScreen(
                 checked = settings.voiceBubbleEnabled,
                 onCheckedChange = { viewModel.setVoiceBubbleEnabled(it) }
             )
+
+            Text("Bubble Resting Edge", style = MaterialTheme.typography.bodySmall, color = tokens.onScrimColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("left" to "Left Edge", "right" to "Right Edge").forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.voiceBubbleEdge == id,
+                        onClick = { viewModel.setVoiceBubbleEdge(id) },
+                        label = { Text(label) }
+                    )
+                }
+            }
 
             Text(
                 "Bubble Transparency: ${settings.voiceBubbleOpacity}%",
@@ -283,8 +346,8 @@ fun LauncherSettingsScreen(
             }
         }
 
-        // Section 2: Appearance, Icons & Layout Grid
-        SettingsCard(title = "Theme, Icons & Layout") {
+        // Section 2: Theme, Status Bar & Home Screen
+        SettingsCard(title = "Theme, Status Bar & Home Screen") {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemeMode.entries.forEach { mode ->
                     FilterChip(
@@ -304,6 +367,56 @@ fun LauncherSettingsScreen(
                 )
             }
 
+            SettingsToggleRow(
+                title = "Show System Status Bar",
+                subtitle = "Display battery, time, and signal bar at the top edge",
+                checked = settings.showStatusBar,
+                onCheckedChange = { viewModel.setShowStatusBar(it) }
+            )
+
+            if (settings.showStatusBar) {
+                SettingsToggleRow(
+                    title = "Dark Status Bar Icons",
+                    subtitle = "Use dark status bar icons for light wallpapers",
+                    checked = settings.forceDarkStatusIcons,
+                    onCheckedChange = { viewModel.setForceDarkStatusIcons(it) }
+                )
+            }
+
+            SettingsToggleRow(
+                title = "Show Stacked Home Widget",
+                subtitle = "Interactive 3-layer At-a-Glance, Device & Vault card on Home",
+                checked = settings.showStackedWidget,
+                onCheckedChange = {
+                    if (it != settings.showStackedWidget) viewModel.toggleStackedWidget()
+                }
+            )
+
+            Text("Home Search Pill Action", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("search" to "Drawer Search", "voice" to "Voice AI").forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.homeButtonAction == id,
+                        onClick = { viewModel.setHomeButtonAction(id) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            Text("Notification Badges", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("numeric" to "Numeric", "dot" to "Dot", "off" to "Off").forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.badgeStyle == id,
+                        onClick = { viewModel.setBadgeStyle(id) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+
+        // Section 2b: Icons, Dock & Home Grid
+        SettingsCard(title = "Icons, Dock & Home Grid") {
             Text("Icon Shape", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("rounded" to "Rounded", "circle" to "Circle", "squircle" to "Squircle").forEach { (id, label) ->
@@ -315,16 +428,27 @@ fun LauncherSettingsScreen(
                 }
             }
 
-            Text("Icon Size", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(42 to "Compact", 48 to "Balanced", 54 to "Large").forEach { (dpVal, label) ->
-                    FilterChip(
-                        selected = settings.iconSizeDp == dpVal,
-                        onClick = { viewModel.setIconAppearance(sizeDp = dpVal) },
-                        label = { Text(label) }
-                    )
-                }
-            }
+            Text(
+                "Icon Size: ${settings.iconSizeDp} dp",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onScrimColor
+            )
+            Slider(
+                value = settings.iconSizeDp.toFloat(),
+                onValueChange = { viewModel.setIconAppearance(sizeDp = it.toInt()) },
+                valueRange = 40f..58f
+            )
+
+            Text(
+                "Icon Grid Spacing: ${settings.iconPaddingPx} dp",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onScrimColor
+            )
+            Slider(
+                value = settings.iconPaddingPx.toFloat(),
+                onValueChange = { viewModel.setIconPaddingPx(it.toInt()) },
+                valueRange = 2f..20f
+            )
 
             SettingsToggleRow(
                 title = "Show App Labels",
@@ -338,6 +462,17 @@ fun LauncherSettingsScreen(
                 subtitle = "Display 4-slot smart dock above gesture bar",
                 checked = settings.dockVisible,
                 onCheckedChange = { viewModel.setDockVisible(it) }
+            )
+
+            Text(
+                "Dock & Card Opacity: ${settings.dockOpacity}%",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onScrimColor
+            )
+            Slider(
+                value = settings.dockOpacity.toFloat(),
+                onValueChange = { viewModel.setDockOpacity(it.toInt()) },
+                valueRange = 20f..100f
             )
 
             SettingsToggleRow(
@@ -370,6 +505,40 @@ fun LauncherSettingsScreen(
                     OutlinedButton(onClick = { viewModel.setGridDimensions(settings.columns, settings.rows + 1) }) { Text("+") }
                 }
             }
+        }
+
+        // Section 2c: App Drawer Customization
+        SettingsCard(title = "App Drawer") {
+            Text(
+                "Drawer Background Opacity: ${settings.drawerOpacity}%",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onScrimColor
+            )
+            Slider(
+                value = settings.drawerOpacity.toFloat(),
+                onValueChange = { viewModel.setDrawerOpacity(it.toInt()) },
+                valueRange = 55f..100f
+            )
+
+            Text("Default Sort Order", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("az" to "A-Z", "recent" to "Recent", "usage" to "Usage").forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.drawerSortMode == id,
+                        onClick = { viewModel.setDrawerSortMode(id) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            SettingsToggleRow(
+                title = "Group Installed & System Apps",
+                subtitle = "Separate downloaded apps from system tools inside the App Drawer",
+                checked = settings.drawerShowCategories,
+                onCheckedChange = {
+                    if (it != settings.drawerShowCategories) viewModel.toggleDrawerCategories()
+                }
+            )
         }
 
         // Section 3: Built-in Wallpapers & Gallery Setter
@@ -441,6 +610,13 @@ fun LauncherSettingsScreen(
                     Text("Pick Both")
                 }
             }
+
+            SettingsToggleRow(
+                title = "Wallpaper Parallax Shift",
+                subtitle = "Subtle wallpaper motion when swiping between Home pages",
+                checked = settings.wallpaperParallax,
+                onCheckedChange = { viewModel.setWallpaperParallax(it) }
+            )
 
             OutlinedButton(
                 onClick = { LauncherPermissionsManager.openSystemLockScreenSettings(context) },
@@ -534,6 +710,7 @@ fun LauncherSettingsScreen(
                 Text("Open Hidden Apps Vault (${state.hiddenApps.size})")
             }
 
+            Text("Vault Background Style", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("scrim" to "Scrim", "solid" to "Solid", "amoled" to "AMOLED").forEach { (id, label) ->
                     FilterChip(
@@ -544,6 +721,7 @@ fun LauncherSettingsScreen(
                 }
             }
 
+            Text("Vault Keypad Style", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("circle" to "Circle", "rounded" to "Rounded", "minimal" to "Minimal").forEach { (id, label) ->
                     FilterChip(
@@ -554,6 +732,7 @@ fun LauncherSettingsScreen(
                 }
             }
 
+            Text("Vault Accent Color", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -567,12 +746,47 @@ fun LauncherSettingsScreen(
                 }
             }
 
+            Text("Fingerprint Button Placement", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("inline" to "Keypad Slot", "bottom" to "Bottom Bar").forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.lockBiometricLayout == id,
+                        onClick = { viewModel.updateLockAppearance(biometricLayout = id) },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
             SettingsToggleRow(
                 title = "Show Clock on Vault Screen",
                 subtitle = "Display minimalist header clock above PIN dots",
                 checked = settings.lockShowClock,
                 onCheckedChange = { viewModel.updateLockAppearance(showClock = it) }
             )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = lockGreetingInput,
+                    onValueChange = { lockGreetingInput = it },
+                    label = { Text("Vault Lock Greeting") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        val cleaned = lockGreetingInput.trim().ifBlank { "Private Vault" }
+                        lockGreetingInput = cleaned
+                        viewModel.updateLockAppearance(greetingText = cleaned)
+                        viewModel.showToast("Vault greeting updated")
+                    }
+                ) {
+                    Text("Save")
+                }
+            }
 
             OutlinedTextField(
                 value = newPinInput,

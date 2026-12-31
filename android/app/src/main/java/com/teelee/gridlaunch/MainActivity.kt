@@ -11,6 +11,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -57,6 +59,7 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wallpaper
@@ -83,6 +86,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,6 +109,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -160,7 +166,19 @@ class MainActivity : FragmentActivity() {
             val state by vm.uiState.collectAsStateWithLifecycle()
 
             LaunchedEffect(Unit) {
-                handleVoiceRouteIntent(intent, vm)
+                handleIncomingIntent(intent, vm)
+            }
+
+            LaunchedEffect(state.settings.showStatusBar, state.settings.forceDarkStatusIcons) {
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (state.settings.showStatusBar) {
+                    controller.show(WindowInsetsCompat.Type.statusBars())
+                } else {
+                    controller.hide(WindowInsetsCompat.Type.statusBars())
+                }
+                controller.isAppearanceLightStatusBars = state.settings.forceDarkStatusIcons
             }
 
             var pendingWallpaperTarget by remember { mutableStateOf<WallpaperTarget?>(null) }
@@ -196,20 +214,34 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        launcherViewModel?.let { handleVoiceRouteIntent(intent, it) }
+        launcherViewModel?.let { handleIncomingIntent(intent, it) }
     }
 
-    private fun handleVoiceRouteIntent(intent: Intent?, vm: LauncherViewModel) {
+    private fun handleIncomingIntent(intent: Intent?, vm: LauncherViewModel) {
         when (intent?.getStringExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE)) {
             "voice_setup" -> {
                 intent.removeExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE)
                 vm.openVoiceSetupWizard()
+                return
             }
             "voice_onboarding" -> {
                 intent.removeExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE)
                 vm.openVoiceOnboardingChecklist()
+                return
             }
         }
+        if (intent?.hasCategory(Intent.CATEGORY_HOME) == true) {
+            vm.onHomeIntentReceived()
+        } else if (intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true &&
+            !intent.getBooleanExtra(EXTRA_LAUNCHER_HANDLED, false)
+        ) {
+            intent.putExtra(EXTRA_LAUNCHER_HANDLED, true)
+            vm.onGridLaunchIconTapped(fromExternalLauncherIntent = true)
+        }
+    }
+
+    private companion object {
+        const val EXTRA_LAUNCHER_HANDLED = "gridlaunch_launcher_intent_handled"
     }
 
     override fun onStart() {
@@ -279,16 +311,38 @@ private fun GridLaunchRoot(
         }
     }
 
+    val scaleSpec = remember(state.settings.animationSpeed, state.settings.lowEndPerformanceMode) {
+        when {
+            state.settings.animationSpeed == "instant" -> snap<Float>()
+            state.settings.lowEndPerformanceMode || state.settings.animationSpeed == "fast" -> tween<Float>(durationMillis = 140)
+            state.settings.animationSpeed == "relaxed" -> tween<Float>(durationMillis = 420)
+            else -> tween<Float>(durationMillis = 260)
+        }
+    }
+
     val homeScale by animateFloatAsState(
         targetValue = if (state.activeOverlay == ActiveOverlay.HOME_MENU) 0.90f else 1f,
+        animationSpec = scaleSpec,
         label = "homeScale"
     )
+
+    var wallpaperParallaxFraction by remember { mutableFloatStateOf(0f) }
 
     val iconShapeSpec = remember(state.settings.iconShape) {
         resolveIconShape(state.settings.iconShape)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (state.wallpaperBackdrop != null) {
+                    Modifier.background(Color(0xFF120E0C))
+                } else {
+                    Modifier
+                }
+            )
+    ) {
         // 1. Curated Preview-Style Home Screen + Built-In Wallpaper Layer
         Box(
             modifier = Modifier
@@ -313,7 +367,15 @@ private fun GridLaunchRoot(
                     bitmap = backdrop,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (state.settings.wallpaperParallax) {
+                                scaleX = 1.06f
+                                scaleY = 1.06f
+                                translationX = -wallpaperParallaxFraction * 26.dp.toPx()
+                            }
+                        }
                 )
                 Box(
                     modifier = Modifier
@@ -327,6 +389,7 @@ private fun GridLaunchRoot(
                 viewModel = viewModel,
                 appIndexRepository = appRepo,
                 iconShape = iconShapeSpec,
+                onPagerProgress = { wallpaperParallaxFraction = it },
                 onOpenFolder = { openFolder = it },
                 onAppLongPress = { selectedAppForMenu = it }
             )
@@ -424,8 +487,10 @@ private fun GridLaunchRoot(
                                     app = app,
                                     appIndexRepository = appRepo,
                                     badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                    badgeStyle = state.settings.badgeStyle,
                                     textColor = MaterialTheme.colorScheme.onSurface,
                                     iconSize = 44.dp,
+                                    iconPadding = state.settings.iconPaddingPx.dp,
                                     iconShape = iconShapeSpec,
                                     showLabel = true,
                                     onClick = {
@@ -700,6 +765,7 @@ private fun HomeScreenContent(
     viewModel: LauncherViewModel,
     appIndexRepository: AppIndexRepository,
     iconShape: Shape,
+    onPagerProgress: (Float) -> Unit,
     onOpenFolder: (DrawerFolder) -> Unit,
     onAppLongPress: (AppRecord) -> Unit
 ) {
@@ -728,7 +794,18 @@ private fun HomeScreenContent(
     val dateText = remember(clockEpochMs) { dateFormat.format(Date(clockEpochMs)) }
     val pagerState = rememberPagerState(pageCount = { 2 })
 
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage + pagerState.currentPageOffsetFraction }
+            .collect { progress -> onPagerProgress(progress) }
+    }
+
     val iconSize = state.settings.iconSizeDp.dp
+    val iconPaddingDp = state.settings.iconPaddingPx.dp
+    val dockColorWithOpacity = tokens.dockColor.copy(
+        alpha = (state.settings.dockOpacity / 100f).coerceIn(0.2f, 1f)
+    )
+    val gridVerticalSpacing = (state.settings.iconPaddingPx + 2).dp
+    val gridHorizontalSpacing = state.settings.iconPaddingPx.coerceAtMost(14).dp
     val showLabels = state.settings.showAppLabels
 
     Column(
@@ -808,7 +885,7 @@ private fun HomeScreenContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(widgetShape)
-                    .background(tokens.dockColor, widgetShape)
+                    .background(dockColorWithOpacity, widgetShape)
                     .border(1.dp, tokens.borderColor, widgetShape)
                     .clickable { viewModel.flipStackLayer() }
                     .padding(horizontal = 14.dp, vertical = 12.dp)
@@ -946,17 +1023,18 @@ private fun HomeScreenContent(
                         val shownFolders = remember(state.effectiveFolders, state.settings.columns) {
                             state.effectiveFolders.take(state.settings.columns)
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing)) {
                             if (shownFolders.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(gridHorizontalSpacing)
                                 ) {
                                     shownFolders.forEach { folder ->
                                         Box(modifier = Modifier.weight(1f)) {
                                             HomeFolderTile(
                                                 folder = folder,
                                                 appsByPackage = state.appsByPackage,
+                                                tileColor = dockColorWithOpacity,
                                                 onClick = { onOpenFolder(folder) }
                                             )
                                         }
@@ -970,7 +1048,7 @@ private fun HomeScreenContent(
                             homeRows.forEach { rowApps ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(gridHorizontalSpacing)
                                 ) {
                                     rowApps.forEach { app ->
                                         Box(modifier = Modifier.weight(1f)) {
@@ -978,8 +1056,10 @@ private fun HomeScreenContent(
                                                 app = app,
                                                 appIndexRepository = appIndexRepository,
                                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                                badgeStyle = state.settings.badgeStyle,
                                                 textColor = Color.White,
                                                 iconSize = iconSize,
+                                                iconPadding = iconPaddingDp,
                                                 iconShape = iconShape,
                                                 showLabel = showLabels,
                                                 onClick = { viewModel.launchApp(app) },
@@ -997,11 +1077,11 @@ private fun HomeScreenContent(
                         val pageTwoRows = remember(state.homePageTwoApps, state.settings.columns) {
                             state.homePageTwoApps.chunked(state.settings.columns)
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(gridVerticalSpacing)) {
                             pageTwoRows.forEach { rowApps ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(gridHorizontalSpacing)
                                 ) {
                                     rowApps.forEach { app ->
                                         Box(modifier = Modifier.weight(1f)) {
@@ -1009,8 +1089,10 @@ private fun HomeScreenContent(
                                                 app = app,
                                                 appIndexRepository = appIndexRepository,
                                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                                badgeStyle = state.settings.badgeStyle,
                                                 textColor = Color.White,
                                                 iconSize = iconSize,
+                                                iconPadding = iconPaddingDp,
                                                 iconShape = iconShape,
                                                 showLabel = showLabels,
                                                 onClick = { viewModel.launchApp(app) },
@@ -1051,29 +1133,34 @@ private fun HomeScreenContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val searchShape = RoundedCornerShape(18.dp)
+                val isVoiceAction = state.settings.homeButtonAction == "voice"
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp)
                         .clip(searchShape)
-                        .background(tokens.dockColor, searchShape)
+                        .background(dockColorWithOpacity, searchShape)
                         .border(1.dp, tokens.borderColor, searchShape)
                         .clickable {
-                            viewModel.updateDrawerSearch("")
-                            viewModel.setOverlay(ActiveOverlay.DRAWER)
+                            if (isVoiceAction) {
+                                VoiceCommandEngine.startListening(context)
+                            } else {
+                                viewModel.updateDrawerSearch("")
+                                viewModel.setOverlay(ActiveOverlay.DRAWER)
+                            }
                         }
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        Icons.Rounded.Search,
-                        contentDescription = "Search",
+                        if (isVoiceAction) Icons.Rounded.Mic else Icons.Rounded.Search,
+                        contentDescription = if (isVoiceAction) "Voice AI" else "Search",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        "Search apps, math, or settings",
+                        if (isVoiceAction) "Ask Voice AI or speak a command" else "Search apps, math, or settings",
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.secondaryTextColor,
                         maxLines = 1,
@@ -1086,7 +1173,7 @@ private fun HomeScreenContent(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(gearShape)
-                        .background(tokens.dockColor, gearShape)
+                        .background(dockColorWithOpacity, gearShape)
                         .border(1.dp, tokens.borderColor, gearShape)
                         .clickable { viewModel.setOverlay(ActiveOverlay.SETTINGS) },
                     contentAlignment = Alignment.Center
@@ -1107,7 +1194,7 @@ private fun HomeScreenContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(dockShape)
-                        .background(tokens.dockColor, dockShape)
+                        .background(dockColorWithOpacity, dockShape)
                         .border(1.dp, tokens.borderColor, dockShape)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1119,8 +1206,10 @@ private fun HomeScreenContent(
                                 app = app,
                                 appIndexRepository = appIndexRepository,
                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                badgeStyle = state.settings.badgeStyle,
                                 showLabel = false,
                                 iconSize = iconSize,
+                                iconPadding = iconPaddingDp,
                                 iconShape = iconShape,
                                 textColor = tokens.onScrimColor,
                                 onClick = { viewModel.launchApp(app) },
@@ -1176,6 +1265,7 @@ private fun HomeScreenContent(
 private fun HomeFolderTile(
     folder: DrawerFolder,
     appsByPackage: Map<String, AppRecord>,
+    tileColor: Color,
     onClick: () -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
@@ -1195,7 +1285,7 @@ private fun HomeFolderTile(
             modifier = Modifier
                 .size(52.dp)
                 .clip(boxShape)
-                .background(tokens.dockColor, boxShape)
+                .background(tileColor, boxShape)
                 .border(1.dp, tokens.borderColor, boxShape)
                 .padding(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1437,12 +1527,16 @@ private fun AppDrawerOverlay(
     }
 
     val iconSize = state.settings.iconSizeDp.dp
+    val iconPaddingDp = state.settings.iconPaddingPx.dp
     val showLabels = state.settings.showAppLabels
+    val drawerBgColor = tokens.drawerBackgroundColor.copy(
+        alpha = (state.settings.drawerOpacity / 100f).coerceIn(0.55f, 1f)
+    )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(tokens.drawerBackgroundColor)
+            .background(drawerBgColor)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(top = 8.dp, start = 14.dp, end = 6.dp, bottom = 6.dp)
@@ -1687,8 +1781,8 @@ private fun AppDrawerOverlay(
                     .weight(1f)
                     .fillMaxHeight()
                     .nestedScroll(swipeUpHomeNestedScroll),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy((state.settings.iconPaddingPx + 4).dp),
+                horizontalArrangement = Arrangement.spacedBy(state.settings.iconPaddingPx.coerceAtMost(14).dp),
                 contentPadding = PaddingValues(bottom = 20.dp)
             ) {
                 if (state.effectiveFolders.isNotEmpty() && state.drawerSearchQuery.isBlank()) {
@@ -1761,8 +1855,10 @@ private fun AppDrawerOverlay(
                                 app = app,
                                 appIndexRepository = appIndexRepository,
                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                badgeStyle = state.settings.badgeStyle,
                                 textColor = tokens.onScrimColor,
                                 iconSize = iconSize,
+                                iconPadding = iconPaddingDp,
                                 iconShape = iconShape,
                                 showLabel = showLabels,
                                 onClick = { viewModel.launchApp(app) },
@@ -1787,8 +1883,10 @@ private fun AppDrawerOverlay(
                                 app = app,
                                 appIndexRepository = appIndexRepository,
                                 badgeCount = state.badges[app.packageName]?.count ?: 0,
+                                badgeStyle = state.settings.badgeStyle,
                                 textColor = tokens.onScrimColor,
                                 iconSize = iconSize,
+                                iconPadding = iconPaddingDp,
                                 iconShape = iconShape,
                                 showLabel = showLabels,
                                 onClick = { viewModel.launchApp(app) },
@@ -1806,8 +1904,10 @@ private fun AppDrawerOverlay(
                             app = app,
                             appIndexRepository = appIndexRepository,
                             badgeCount = state.badges[app.packageName]?.count ?: 0,
+                            badgeStyle = state.settings.badgeStyle,
                             textColor = tokens.onScrimColor,
                             iconSize = iconSize,
+                            iconPadding = iconPaddingDp,
                             iconShape = iconShape,
                             showLabel = showLabels,
                             onClick = { viewModel.launchApp(app) },
@@ -1840,7 +1940,7 @@ private fun AppDrawerOverlay(
                                 if (targetIdx != null) {
                                     val headerOffset = if (state.effectiveFolders.isNotEmpty() && state.drawerSearchQuery.isBlank()) 1 else 0
                                     coroutineScope.launch {
-                                        if (state.settings.lowEndPerformanceMode) {
+                                        if (state.settings.lowEndPerformanceMode || state.settings.animationSpeed == "instant") {
                                             gridState.scrollToItem(targetIdx + headerOffset)
                                         } else {
                                             gridState.animateScrollToItem(targetIdx + headerOffset)
@@ -1905,8 +2005,10 @@ private fun AppIconTile(
     app: AppRecord,
     appIndexRepository: AppIndexRepository,
     badgeCount: Int,
+    badgeStyle: String = "numeric",
     textColor: Color,
     iconSize: Dp = 48.dp,
+    iconPadding: Dp = 10.dp,
     iconShape: Shape = RoundedCornerShape(14.dp),
     showLabel: Boolean = true,
     onClick: () -> Unit,
@@ -1922,6 +2024,9 @@ private fun AppIconTile(
         }
     }
 
+    val verticalPad = (iconPadding * 0.45f).coerceIn(2.dp, 12.dp)
+    val horizontalPad = (iconPadding * 0.25f).coerceIn(1.dp, 8.dp)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1930,7 +2035,7 @@ private fun AppIconTile(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(vertical = 4.dp, horizontal = 2.dp),
+            .padding(vertical = verticalPad, horizontal = horizontalPad),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
@@ -1960,19 +2065,29 @@ private fun AppIconTile(
                 }
             }
 
-            if (badgeCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        badgeCount.coerceAtMost(99).toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimary
+            if (badgeCount > 0 && badgeStyle != "off") {
+                if (badgeStyle == "dot") {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .border(1.dp, Color.Black.copy(alpha = 0.35f), CircleShape)
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            badgeCount.coerceAtMost(99).toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
                 }
             }
         }

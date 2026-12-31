@@ -80,7 +80,9 @@ data class PersistedLauncherSettings(
     val voiceBubbleAutoFade: Boolean = true,
     val voiceBubbleEdge: String = "right",
     val voiceBubbleYFraction: Float = 0.44f,
-    val voiceConfirmBeforeSend: Boolean = true
+    val voiceConfirmBeforeSend: Boolean = true,
+    val hasCompletedFirstIconLaunch: Boolean = false,
+    val lastSyncedSystemWallpaperPreset: String = ""
 )
 
 class LauncherPreferencesStore(private val context: Context) {
@@ -144,6 +146,8 @@ class LauncherPreferencesStore(private val context: Context) {
         val VOICE_BUBBLE_EDGE = stringPreferencesKey("voice_bubble_edge")
         val VOICE_BUBBLE_Y_FRACTION = floatPreferencesKey("voice_bubble_y_fraction")
         val VOICE_CONFIRM_BEFORE_SEND = booleanPreferencesKey("voice_confirm_before_send")
+        val FIRST_ICON_LAUNCH_DONE = booleanPreferencesKey("first_icon_launch_done")
+        val LAST_SYNCED_SYSTEM_WALLPAPER = stringPreferencesKey("last_synced_system_wallpaper")
     }
 
     val settingsFlow: Flow<PersistedLauncherSettings> = context.gridLaunchStore.data.map { p ->
@@ -206,7 +210,9 @@ class LauncherPreferencesStore(private val context: Context) {
             voiceBubbleAutoFade = p[Keys.VOICE_BUBBLE_AUTO_FADE] ?: true,
             voiceBubbleEdge = p[Keys.VOICE_BUBBLE_EDGE] ?: "right",
             voiceBubbleYFraction = (p[Keys.VOICE_BUBBLE_Y_FRACTION] ?: 0.44f).coerceIn(0.08f, 0.85f),
-            voiceConfirmBeforeSend = p[Keys.VOICE_CONFIRM_BEFORE_SEND] ?: true
+            voiceConfirmBeforeSend = p[Keys.VOICE_CONFIRM_BEFORE_SEND] ?: true,
+            hasCompletedFirstIconLaunch = p[Keys.FIRST_ICON_LAUNCH_DONE] ?: false,
+            lastSyncedSystemWallpaperPreset = p[Keys.LAST_SYNCED_SYSTEM_WALLPAPER] ?: ""
         )
     }
 
@@ -406,6 +412,48 @@ class LauncherPreferencesStore(private val context: Context) {
             if (config.has("voiceConfirmBeforeSend")) {
                 prefs[Keys.VOICE_CONFIRM_BEFORE_SEND] = config.optBoolean("voiceConfirmBeforeSend", true)
             }
+            if (config.has("iconPaddingPx")) {
+                prefs[Keys.ICON_PADDING] = config.optInt("iconPaddingPx", 10).coerceIn(2, 20)
+            }
+            if (config.has("dockOpacity")) {
+                prefs[Keys.DOCK_OPACITY] = config.optInt("dockOpacity", 78).coerceIn(20, 100)
+            }
+            if (config.has("drawerOpacity")) {
+                prefs[Keys.DRAWER_OPACITY] = config.optInt("drawerOpacity", 96).coerceIn(55, 100)
+            }
+            config.optString("badgeStyle").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.BADGE_STYLE] = it
+            }
+            config.optString("animationSpeed").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.ANIM_SPEED] = it
+            }
+            if (config.has("showStatusBar")) {
+                prefs[Keys.SHOW_STATUS_BAR] = config.optBoolean("showStatusBar", true)
+            }
+            if (config.has("forceDarkStatusIcons")) {
+                prefs[Keys.FORCE_DARK_ICONS] = config.optBoolean("forceDarkStatusIcons", false)
+            }
+            config.optString("homeButtonAction").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.HOME_ACTION] = it
+            }
+            if (config.has("wallpaperParallax")) {
+                prefs[Keys.PARALLAX] = config.optBoolean("wallpaperParallax", true)
+            }
+            if (config.has("showStackedWidget")) {
+                prefs[Keys.SHOW_STACKED_WIDGET] = config.optBoolean("showStackedWidget", true)
+            }
+            config.optString("drawerSortMode").takeIf { it.isNotBlank() }?.let {
+                prefs[Keys.DRAWER_SORT_MODE] = it
+            }
+            if (config.has("drawerShowCategories")) {
+                prefs[Keys.DRAWER_SHOW_CATEGORIES] = config.optBoolean("drawerShowCategories", false)
+            }
+            config.optString("lockBgStyle").takeIf { it.isNotBlank() }?.let { prefs[Keys.LOCK_BG_STYLE] = it }
+            config.optString("lockAccentPreset").takeIf { it.isNotBlank() }?.let { prefs[Keys.LOCK_ACCENT] = it }
+            config.optString("lockKeypadStyle").takeIf { it.isNotBlank() }?.let { prefs[Keys.LOCK_KEYPAD] = it }
+            if (config.has("lockShowClock")) prefs[Keys.LOCK_SHOW_CLOCK] = config.optBoolean("lockShowClock", true)
+            config.optString("lockGreetingText").takeIf { it.isNotBlank() }?.let { prefs[Keys.LOCK_GREETING] = it }
+            config.optString("lockBiometricLayout").takeIf { it.isNotBlank() }?.let { prefs[Keys.LOCK_BIO_LAYOUT] = it }
         }
     }
 
@@ -468,6 +516,54 @@ class LauncherPreferencesStore(private val context: Context) {
 
     suspend fun setVoiceConfirmBeforeSend(enabled: Boolean) {
         context.gridLaunchStore.edit { it[Keys.VOICE_CONFIRM_BEFORE_SEND] = enabled }
+    }
+
+    suspend fun markFirstIconLaunchCompleted(completed: Boolean = true) {
+        context.gridLaunchStore.edit { it[Keys.FIRST_ICON_LAUNCH_DONE] = completed }
+    }
+
+    suspend fun setLastSyncedSystemWallpaperPreset(presetId: String) {
+        context.gridLaunchStore.edit { it[Keys.LAST_SYNCED_SYSTEM_WALLPAPER] = presetId }
+    }
+
+    suspend fun setIconPaddingPx(paddingPx: Int) {
+        context.gridLaunchStore.edit { it[Keys.ICON_PADDING] = paddingPx.coerceIn(2, 20) }
+    }
+
+    suspend fun setDockOpacity(opacityPercent: Int) {
+        context.gridLaunchStore.edit { it[Keys.DOCK_OPACITY] = opacityPercent.coerceIn(20, 100) }
+    }
+
+    suspend fun setDrawerOpacity(opacityPercent: Int) {
+        context.gridLaunchStore.edit { it[Keys.DRAWER_OPACITY] = opacityPercent.coerceIn(55, 100) }
+    }
+
+    suspend fun setBadgeStyle(style: String) {
+        context.gridLaunchStore.edit { it[Keys.BADGE_STYLE] = style }
+    }
+
+    suspend fun setAnimationSpeed(speed: String) {
+        context.gridLaunchStore.edit { it[Keys.ANIM_SPEED] = speed }
+    }
+
+    suspend fun setShowStatusBar(show: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.SHOW_STATUS_BAR] = show }
+    }
+
+    suspend fun setForceDarkStatusIcons(darkIcons: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.FORCE_DARK_ICONS] = darkIcons }
+    }
+
+    suspend fun setHomeButtonAction(action: String) {
+        context.gridLaunchStore.edit { it[Keys.HOME_ACTION] = action }
+    }
+
+    suspend fun setWallpaperParallax(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.PARALLAX] = enabled }
+    }
+
+    suspend fun setVoiceBubbleEdge(edge: String) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_BUBBLE_EDGE] = if (edge == "left") "left" else "right" }
     }
 
     private fun parseFoldersJson(raw: String?): List<DrawerFolder> {

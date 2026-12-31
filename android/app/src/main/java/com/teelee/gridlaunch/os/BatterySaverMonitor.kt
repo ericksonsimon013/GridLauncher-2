@@ -66,6 +66,9 @@ object BatterySaverMonitor {
         val active = pm.isPowerSaveMode
         val changed = active != _isPowerSaveMode.value
         _isPowerSaveMode.value = active
+        if (!DirectBootHelper.isUserUnlocked(appCtx)) {
+            return
+        }
 
         monitorScope.launch {
             val prefs = runCatching {

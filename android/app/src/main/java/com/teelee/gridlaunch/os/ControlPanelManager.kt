@@ -74,7 +74,9 @@ class ControlPanelManager(private val context: Context) {
         val autoRotate = runCatching {
             Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
         }.getOrDefault(false)
-        val dndOn = notificationManager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        val dndOn = runCatching {
+            notificationManager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+        }.getOrDefault(false)
         val brightnessRaw = runCatching {
             Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS, 128)
         }.getOrDefault(128)
@@ -97,9 +99,9 @@ class ControlPanelManager(private val context: Context) {
             locationOn = locOn,
             autoRotateOn = autoRotate,
             dndOn = dndOn,
-            ringerMode = audioManager.ringerMode,
+            ringerMode = runCatching { audioManager.ringerMode }.getOrDefault(AudioManager.RINGER_MODE_NORMAL),
             flashlightOn = lastTorchOn,
-            batterySaverOn = powerManager.isPowerSaveMode,
+            batterySaverOn = runCatching { powerManager.isPowerSaveMode }.getOrDefault(false),
             batteryPercent = batteryPct,
             brightnessPercent = (brightnessRaw * 100) / 255,
             autoBrightnessOn = autoBrightness,
