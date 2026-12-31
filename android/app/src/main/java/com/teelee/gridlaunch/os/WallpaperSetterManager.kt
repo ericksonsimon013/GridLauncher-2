@@ -47,6 +47,7 @@ class WallpaperSetterManager(private val context: Context) {
             } finally {
                 bitmap.recycle()
             }
+            Unit
         }
     }
 
