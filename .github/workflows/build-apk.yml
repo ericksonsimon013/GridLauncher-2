@@ -40,19 +40,44 @@ jobs:
       - name: Prepare Release Signing Key & Version Code
         env:
           KEYSTORE_B64: ${{ secrets.GRIDLAUNCH_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.GRIDLAUNCH_KEYSTORE_PASSWORD }}
+          REQ_ALIAS: ${{ secrets.GRIDLAUNCH_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.GRIDLAUNCH_KEY_PASSWORD }}
         run: |
           echo "GRIDLAUNCH_VERSION_CODE=$((10 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
           if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$RUNNER_TEMP/gridlaunch-release.jks"
-            echo "GRIDLAUNCH_KEYSTORE_PATH=$RUNNER_TEMP/gridlaunch-release.jks" >> "$GITHUB_ENV"
+            KS_PATH="$RUNNER_TEMP/gridlaunch-release.jks"
+            echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > "$KS_PATH"
+            echo "GRIDLAUNCH_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+
+            EFFECTIVE_KEY_PASS="${KEY_PASS:-$KS_PASS}"
+            echo "::add-mask::$EFFECTIVE_KEY_PASS"
+            echo "GRIDLAUNCH_KEY_PASSWORD=$EFFECTIVE_KEY_PASS" >> "$GITHUB_ENV"
+
+            RESOLVED_ALIAS=$(KS_PATH="$KS_PATH" KS_PASS="$KS_PASS" REQ_ALIAS="$REQ_ALIAS" python3 -c '
+            import os, subprocess, sys
+            env = {**os.environ, "LC_ALL": "C"}
+            ks, sp, req = env["KS_PATH"], env.get("KS_PASS", ""), env.get("REQ_ALIAS", "")
+            if req:
+                r = subprocess.run(["keytool", "-list", "-keystore", ks, "-storepass", sp, "-alias", req], capture_output=True, env=env)
+                if r.returncode == 0:
+                    print(req)
+                    sys.exit(0)
+            out = subprocess.run(["keytool", "-list", "-v", "-keystore", ks, "-storepass", sp], capture_output=True, text=True, env=env).stdout
+            aliases = [line.split("Alias name:", 1)[1].strip() for line in out.splitlines() if line.startswith("Alias name:")]
+            case_match = next((a for a in aliases if a.lower() == req.lower()), None)
+            print(case_match or (aliases[0] if aliases else req))
+            ')
+            if [ -n "$RESOLVED_ALIAS" ]; then
+              echo "::add-mask::$RESOLVED_ALIAS"
+              echo "GRIDLAUNCH_KEY_ALIAS=$RESOLVED_ALIAS" >> "$GITHUB_ENV"
+            fi
           fi
 
       - name: Build Release APK
         working-directory: android
         env:
           GRIDLAUNCH_KEYSTORE_PASSWORD: ${{ secrets.GRIDLAUNCH_KEYSTORE_PASSWORD }}
-          GRIDLAUNCH_KEY_ALIAS: ${{ secrets.GRIDLAUNCH_KEY_ALIAS }}
-          GRIDLAUNCH_KEY_PASSWORD: ${{ secrets.GRIDLAUNCH_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon --console=plain
 
       - name: Upload GridLaunch APK
