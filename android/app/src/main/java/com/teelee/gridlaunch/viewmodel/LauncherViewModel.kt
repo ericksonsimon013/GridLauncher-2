@@ -22,6 +22,7 @@ import com.teelee.gridlaunch.data.LauncherPreferencesStore
 import com.teelee.gridlaunch.data.PersistedLauncherSettings
 import com.teelee.gridlaunch.os.ActiveNotificationItem
 import com.teelee.gridlaunch.os.BadgeSnapshot
+import com.teelee.gridlaunch.os.BatterySaverMonitor
 import com.teelee.gridlaunch.os.ControlPanelManager
 import com.teelee.gridlaunch.os.ControlPanelState
 import com.teelee.gridlaunch.os.ControlPanelTileLibrary
@@ -74,6 +75,7 @@ data class LauncherUiState(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val wallpaperBackdrop: ImageBitmap? = null,
     val isDefaultLauncher: Boolean = false,
+    val isPowerSaveActive: Boolean = false,
     val isIndexingApps: Boolean = true,
     val allApps: List<AppRecord> = emptyList(),
     val drawerSearchQuery: String = "",
@@ -310,6 +312,11 @@ class LauncherViewModel(
                 _uiState.update { it.copy(badges = map) }
             }
         }
+        viewModelScope.launch {
+            BatterySaverMonitor.isPowerSaveMode.collect { active ->
+                _uiState.update { it.copy(isPowerSaveActive = active) }
+            }
+        }
         refreshInstalledAppsAsync(force = true)
         syncSystemStates()
     }
@@ -369,7 +376,12 @@ class LauncherViewModel(
                 preferencesStore.markVoiceOnboardingShown(true)
             }
 
-            VoiceActivationService.syncServiceState(appContext, currentSettings.voiceActivationMode)
+            BatterySaverMonitor.refreshNow(showNoticeIfNewlyPaused = false)
+            VoiceActivationService.syncServiceState(
+                appContext,
+                currentSettings.voiceActivationMode,
+                currentSettings.respectBatterySaver
+            )
 
             _uiState.update { current ->
                 current.copy(
@@ -810,6 +822,12 @@ class LauncherViewModel(
             put("voiceWakePhrase", s.voiceWakePhrase)
             put("voiceBubbleEnabled", s.voiceBubbleEnabled)
             put("voiceSpeakResponses", s.voiceSpeakResponses)
+            put("respectBatterySaver", s.respectBatterySaver)
+            put("hideBubbleInBatterySaver", s.hideBubbleInBatterySaver)
+            put("voiceBubbleOpacity", s.voiceBubbleOpacity)
+            put("voiceBubbleSizeDp", s.voiceBubbleSizeDp)
+            put("voiceBubbleAutoFade", s.voiceBubbleAutoFade)
+            put("voiceConfirmBeforeSend", s.voiceConfirmBeforeSend)
         }
         return BackupManager.buildHeader(config)
     }
@@ -827,7 +845,8 @@ class LauncherViewModel(
     fun setVoiceActivationMode(mode: String) {
         viewModelScope.launch {
             preferencesStore.setVoiceActivationMode(mode)
-            VoiceActivationService.syncServiceState(appContext, mode)
+            val respectSaver = _uiState.value.settings.respectBatterySaver
+            VoiceActivationService.syncServiceState(appContext, mode, respectSaver)
             showToast(
                 if (mode == "hands_free") "Hands-Free Voice Activation enabled (pauses when screen off)"
                 else "Floating Bubble Only mode active (lowest battery & RAM)"
@@ -851,6 +870,43 @@ class LauncherViewModel(
     fun setVoiceSpeakResponses(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore.setVoiceSpeakResponses(enabled)
+        }
+    }
+
+    fun setRespectBatterySaver(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setRespectBatterySaver(enabled)
+            BatterySaverMonitor.refreshNow(showNoticeIfNewlyPaused = false)
+        }
+    }
+
+    fun setHideBubbleInBatterySaver(hide: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setHideBubbleInBatterySaver(hide)
+        }
+    }
+
+    fun setVoiceBubbleOpacity(opacityPercent: Int) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceBubbleOpacity(opacityPercent)
+        }
+    }
+
+    fun setVoiceBubbleSizeDp(sizeDp: Int) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceBubbleSizeDp(sizeDp)
+        }
+    }
+
+    fun setVoiceBubbleAutoFade(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceBubbleAutoFade(enabled)
+        }
+    }
+
+    fun setVoiceConfirmBeforeSend(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceConfirmBeforeSend(enabled)
         }
     }
 

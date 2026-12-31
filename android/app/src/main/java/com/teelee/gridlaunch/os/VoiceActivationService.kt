@@ -113,14 +113,16 @@ class VoiceActivationService : Service() {
         scope.launch {
             LauncherPreferencesStore(applicationContext).settingsFlow.collectLatest { prefs ->
                 wakePhrase = VoiceCommandEngine.normalizePhrase(prefs.voiceWakePhrase).ifBlank { "hey grid" }
+                val powerSaveSuspended = BatterySaverMonitor.isBatterySaverSuspending(prefs.respectBatterySaver)
                 val shouldRun = prefs.voiceActivationMode == "hands_free" &&
+                    !powerSaveSuspended &&
                     LauncherPermissionsManager.hasRecordAudioPermission(applicationContext)
                 handsFreeEnabled = shouldRun
                 if (!shouldRun) {
                     stopWakeRecognizer()
                     stopSelf()
                 } else {
-                    updateNotificationText("Wake phrase: \"$wakePhrase\" (pauses when screen is off)")
+                    updateNotificationText("Wake phrase: \"$wakePhrase\" (pauses when screen off or Battery Saver on)")
                     scheduleWakeRestart(delayMs = 250L)
                 }
             }
@@ -294,9 +296,11 @@ class VoiceActivationService : Service() {
         @Volatile
         private var instance: VoiceActivationService? = null
 
-        fun syncServiceState(context: Context, mode: String) {
+        fun syncServiceState(context: Context, mode: String, respectBatterySaver: Boolean = true) {
             val appCtx = context.applicationContext
+            val powerSaveSuspended = BatterySaverMonitor.isBatterySaverSuspending(respectBatterySaver)
             val wantHandsFree = mode == "hands_free" &&
+                !powerSaveSuspended &&
                 LauncherPermissionsManager.hasRecordAudioPermission(appCtx)
             if (wantHandsFree) {
                 val intent = Intent(appCtx, VoiceActivationService::class.java)

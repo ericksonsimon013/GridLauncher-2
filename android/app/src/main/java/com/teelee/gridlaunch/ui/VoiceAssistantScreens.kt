@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -109,6 +110,16 @@ fun PermissionOnboardingChecklistScreen(
         }
     }
 
+    val contactsPhoneLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        viewModel.syncSystemStates()
+        val allGranted = results.values.all { it }
+        if (!allGranted) {
+            viewModel.showToast("Tap App Info if Android blocked Contacts/Phone prompt")
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.syncSystemStates()
     }
@@ -165,13 +176,13 @@ fun PermissionOnboardingChecklistScreen(
                         color = BronzePrimary
                     )
                     Text(
-                        "${status.grantedCount} / 5 enabled",
+                        "${status.grantedCount} / 6 enabled",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (status.allGranted) GrantedGreen else CreamText
                     )
                 }
                 LinearProgressIndicator(
-                    progress = { status.grantedCount / 5f },
+                    progress = { status.grantedCount / 6f },
                     color = if (status.allGranted) GrantedGreen else BronzePrimary,
                     trackColor = EspressoSurface,
                     modifier = Modifier
@@ -227,6 +238,36 @@ fun PermissionOnboardingChecklistScreen(
 
         PermissionChecklistRow(
             stepNumber = 4,
+            title = "Contacts & Phone (Calling & Messaging)",
+            explanation = "Lets voice commands look up contact names and place calls or open SMS/WhatsApp chats.",
+            icon = Icons.Rounded.Call,
+            granted = status.contactsPhoneGranted,
+            onEnable = {
+                if (status.contactsPhoneGranted) {
+                    viewModel.syncSystemStates()
+                } else {
+                    contactsPhoneLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.READ_CONTACTS,
+                            Manifest.permission.CALL_PHONE
+                        )
+                    )
+                }
+            },
+            onFallbackSettings = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                            data = Uri.fromParts("package", context.packageName, null)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
+            }
+        )
+
+        PermissionChecklistRow(
+            stepNumber = 5,
             title = "Modify System Settings",
             explanation = "Required for changing screen brightness, auto-brightness, and screen timeout by voice.",
             icon = Icons.Rounded.SettingsApplications,
@@ -235,7 +276,7 @@ fun PermissionOnboardingChecklistScreen(
         )
 
         PermissionChecklistRow(
-            stepNumber = 5,
+            stepNumber = 6,
             title = "Do Not Disturb Access",
             explanation = "Lets voice commands switch between Ring, Vibrate, Silent, and Do Not Disturb.",
             icon = Icons.Rounded.DoNotDisturbOn,
@@ -417,7 +458,24 @@ fun VoiceSetupWizardScreen(
                 )
             }
             TextButton(onClick = onOpenPermissionsChecklist) {
-                Text("Permissions (${state.permissionChecklist.grantedCount}/5)", color = BronzePrimary)
+                Text("Permissions (${state.permissionChecklist.grantedCount}/6)", color = BronzePrimary)
+            }
+        }
+
+        if (state.isPowerSaveActive && settings.respectBatterySaver) {
+            Surface(
+                color = EspressoSurface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, BronzePrimary.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            ) {
+                Text(
+                    "Battery Saver active — Voice AI paused to protect Nokia 2.4 battery (auto-restores when Battery Saver turns off).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BronzePrimary,
+                    modifier = Modifier.padding(12.dp)
+                )
             }
         }
 
@@ -701,9 +759,9 @@ fun VoiceSetupWizardScreen(
         // Card 5: Offline Voice Command Cheat Sheet
         WizardCard(title = "Supported Offline Voice Commands") {
             val examples = listOf(
-                "Apps & Controls" to "\"Open WhatsApp\", \"Flashlight on\", \"Brightness 70\", \"Volume up\", \"Silent mode\", \"Turn on Do Not Disturb\"",
-                "Alarms & Alerts" to "\"Set alarm for 7 30 am\", \"Set timer for 5 minutes\", \"Read my notifications\"",
-                "Screen Automation" to "\"Tap Send\", \"Click Next\", \"Scroll down\", \"Type on my way\", \"Go back\", \"Go home\", \"Recents\""
+                "Calling & Messaging" to "\"Call Mom\", \"Call Adeola on speaker\", \"Send WhatsApp to John saying hello\", \"Send SMS to Sarah I am outside\", \"Message David on Instagram saying nice photo\"",
+                "Multi-Step Chaining" to "\"Open YouTube and search funny cats\", \"Go to the comment section and type nice video\", \"Turn off Wi-Fi and turn on flashlight\"",
+                "Apps, Controls & Screen" to "\"Open What'sApp\", \"Flashlight on\", \"Brightness 70\", \"Volume up\", \"Set alarm for 7 30 am\", \"Read my notifications\", \"Tap Send\", \"Scroll down\", \"Go back\""
             )
             examples.forEach { (heading, cmds) ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -732,41 +790,65 @@ fun VoiceFeedbackPillBanner(
             .fillMaxWidth(0.92f)
             .border(1.5.dp, if (uiState.isListening) GrantedGreen else BronzePrimary, shape)
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(if (uiState.isListening) GrantedGreen.copy(alpha = 0.2f) else EspressoSurface),
-                contentAlignment = Alignment.Center
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = if (uiState.isListening) Icons.Rounded.Mic else Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = if (uiState.isListening) GrantedGreen else BronzePrimary,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    uiState.heardLine,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = CreamText,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (uiState.actionLine.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(if (uiState.isListening) GrantedGreen.copy(alpha = 0.2f) else EspressoSurface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isListening) Icons.Rounded.Mic else Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (uiState.isListening) GrantedGreen else BronzePrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        uiState.actionLine,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BronzePrimary,
+                        uiState.heardLine,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = CreamText,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (uiState.actionLine.isNotBlank()) {
+                        Text(
+                            uiState.actionLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BronzePrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            if (uiState.showSendConfirmation) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                ) {
+                    OutlinedButton(
+                        onClick = { VoiceCommandEngine.cancelPendingConfirmation() },
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Cancel", color = CreamText)
+                    }
+                    Button(
+                        onClick = { VoiceCommandEngine.confirmPendingSendNow() },
+                        colors = ButtonDefaults.buttonColors(containerColor = BronzePrimary, contentColor = EspressoBg),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Send Now")
+                    }
                 }
             }
         }

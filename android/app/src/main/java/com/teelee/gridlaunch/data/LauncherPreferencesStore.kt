@@ -3,6 +3,7 @@ package com.teelee.gridlaunch.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -71,7 +72,15 @@ data class PersistedLauncherSettings(
     val voiceWakePhrase: String = "hey grid",
     val voiceBubbleEnabled: Boolean = true,
     val voiceSpeakResponses: Boolean = true,
-    val voiceWizardCompleted: Boolean = false
+    val voiceWizardCompleted: Boolean = false,
+    val respectBatterySaver: Boolean = true,
+    val hideBubbleInBatterySaver: Boolean = false,
+    val voiceBubbleOpacity: Int = 92,
+    val voiceBubbleSizeDp: Int = 34,
+    val voiceBubbleAutoFade: Boolean = true,
+    val voiceBubbleEdge: String = "right",
+    val voiceBubbleYFraction: Float = 0.44f,
+    val voiceConfirmBeforeSend: Boolean = true
 )
 
 class LauncherPreferencesStore(private val context: Context) {
@@ -127,6 +136,14 @@ class LauncherPreferencesStore(private val context: Context) {
         val VOICE_BUBBLE_ENABLED = booleanPreferencesKey("voice_bubble_enabled")
         val VOICE_SPEAK_RESPONSES = booleanPreferencesKey("voice_speak_responses")
         val VOICE_WIZARD_COMPLETED = booleanPreferencesKey("voice_wizard_completed")
+        val RESPECT_BATTERY_SAVER = booleanPreferencesKey("respect_battery_saver")
+        val HIDE_BUBBLE_IN_BATTERY_SAVER = booleanPreferencesKey("hide_bubble_in_battery_saver")
+        val VOICE_BUBBLE_OPACITY = intPreferencesKey("voice_bubble_opacity")
+        val VOICE_BUBBLE_SIZE_DP = intPreferencesKey("voice_bubble_size_dp")
+        val VOICE_BUBBLE_AUTO_FADE = booleanPreferencesKey("voice_bubble_auto_fade")
+        val VOICE_BUBBLE_EDGE = stringPreferencesKey("voice_bubble_edge")
+        val VOICE_BUBBLE_Y_FRACTION = floatPreferencesKey("voice_bubble_y_fraction")
+        val VOICE_CONFIRM_BEFORE_SEND = booleanPreferencesKey("voice_confirm_before_send")
     }
 
     val settingsFlow: Flow<PersistedLauncherSettings> = context.gridLaunchStore.data.map { p ->
@@ -181,7 +198,15 @@ class LauncherPreferencesStore(private val context: Context) {
             voiceWakePhrase = p[Keys.VOICE_WAKE_PHRASE] ?: "hey grid",
             voiceBubbleEnabled = p[Keys.VOICE_BUBBLE_ENABLED] ?: true,
             voiceSpeakResponses = p[Keys.VOICE_SPEAK_RESPONSES] ?: true,
-            voiceWizardCompleted = p[Keys.VOICE_WIZARD_COMPLETED] ?: false
+            voiceWizardCompleted = p[Keys.VOICE_WIZARD_COMPLETED] ?: false,
+            respectBatterySaver = p[Keys.RESPECT_BATTERY_SAVER] ?: true,
+            hideBubbleInBatterySaver = p[Keys.HIDE_BUBBLE_IN_BATTERY_SAVER] ?: false,
+            voiceBubbleOpacity = (p[Keys.VOICE_BUBBLE_OPACITY] ?: 92).coerceIn(15, 100),
+            voiceBubbleSizeDp = (p[Keys.VOICE_BUBBLE_SIZE_DP] ?: 34).coerceIn(24, 64),
+            voiceBubbleAutoFade = p[Keys.VOICE_BUBBLE_AUTO_FADE] ?: true,
+            voiceBubbleEdge = p[Keys.VOICE_BUBBLE_EDGE] ?: "right",
+            voiceBubbleYFraction = (p[Keys.VOICE_BUBBLE_Y_FRACTION] ?: 0.44f).coerceIn(0.08f, 0.85f),
+            voiceConfirmBeforeSend = p[Keys.VOICE_CONFIRM_BEFORE_SEND] ?: true
         )
     }
 
@@ -363,6 +388,24 @@ class LauncherPreferencesStore(private val context: Context) {
             if (config.has("voiceSpeakResponses")) {
                 prefs[Keys.VOICE_SPEAK_RESPONSES] = config.optBoolean("voiceSpeakResponses", true)
             }
+            if (config.has("respectBatterySaver")) {
+                prefs[Keys.RESPECT_BATTERY_SAVER] = config.optBoolean("respectBatterySaver", true)
+            }
+            if (config.has("hideBubbleInBatterySaver")) {
+                prefs[Keys.HIDE_BUBBLE_IN_BATTERY_SAVER] = config.optBoolean("hideBubbleInBatterySaver", false)
+            }
+            if (config.has("voiceBubbleOpacity")) {
+                prefs[Keys.VOICE_BUBBLE_OPACITY] = config.optInt("voiceBubbleOpacity", 92).coerceIn(15, 100)
+            }
+            if (config.has("voiceBubbleSizeDp")) {
+                prefs[Keys.VOICE_BUBBLE_SIZE_DP] = config.optInt("voiceBubbleSizeDp", 34).coerceIn(24, 64)
+            }
+            if (config.has("voiceBubbleAutoFade")) {
+                prefs[Keys.VOICE_BUBBLE_AUTO_FADE] = config.optBoolean("voiceBubbleAutoFade", true)
+            }
+            if (config.has("voiceConfirmBeforeSend")) {
+                prefs[Keys.VOICE_CONFIRM_BEFORE_SEND] = config.optBoolean("voiceConfirmBeforeSend", true)
+            }
         }
     }
 
@@ -390,6 +433,41 @@ class LauncherPreferencesStore(private val context: Context) {
 
     suspend fun setVoiceWizardCompleted(completed: Boolean) {
         context.gridLaunchStore.edit { it[Keys.VOICE_WIZARD_COMPLETED] = completed }
+    }
+
+    suspend fun setRespectBatterySaver(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.RESPECT_BATTERY_SAVER] = enabled }
+    }
+
+    suspend fun setHideBubbleInBatterySaver(hide: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.HIDE_BUBBLE_IN_BATTERY_SAVER] = hide }
+    }
+
+    suspend fun setVoiceBubbleOpacity(opacityPercent: Int) {
+        context.gridLaunchStore.edit {
+            it[Keys.VOICE_BUBBLE_OPACITY] = opacityPercent.coerceIn(15, 100)
+        }
+    }
+
+    suspend fun setVoiceBubbleSizeDp(sizeDp: Int) {
+        context.gridLaunchStore.edit {
+            it[Keys.VOICE_BUBBLE_SIZE_DP] = sizeDp.coerceIn(24, 64)
+        }
+    }
+
+    suspend fun setVoiceBubbleAutoFade(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_BUBBLE_AUTO_FADE] = enabled }
+    }
+
+    suspend fun setVoiceBubblePosition(edge: String, yFraction: Float) {
+        context.gridLaunchStore.edit {
+            it[Keys.VOICE_BUBBLE_EDGE] = if (edge == "left") "left" else "right"
+            it[Keys.VOICE_BUBBLE_Y_FRACTION] = yFraction.coerceIn(0.08f, 0.85f)
+        }
+    }
+
+    suspend fun setVoiceConfirmBeforeSend(enabled: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_CONFIRM_BEFORE_SEND] = enabled }
     }
 
     private fun parseFoldersJson(raw: String?): List<DrawerFolder> {

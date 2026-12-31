@@ -10,18 +10,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,8 +95,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -133,7 +129,6 @@ import com.teelee.gridlaunch.ui.SplitPanelTarget
 import com.teelee.gridlaunch.ui.VoiceFeedbackPillBanner
 import com.teelee.gridlaunch.ui.VoiceSetupWizardScreen
 import com.teelee.gridlaunch.ui.homeBlankSpaceGestures
-import com.teelee.gridlaunch.ui.windowVerticalDragGestures
 import com.teelee.gridlaunch.viewmodel.ActiveOverlay
 import com.teelee.gridlaunch.viewmodel.LauncherUiState
 import com.teelee.gridlaunch.viewmodel.LauncherViewModel
@@ -179,11 +174,12 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            val batterySaverSuspending = state.isPowerSaveActive && state.settings.respectBatterySaver
             GridLaunchTheme(
                 mode = state.themeMode,
                 useMaterialYou = state.settings.useMaterialYou,
-                lowEndPerformanceMode = state.settings.lowEndPerformanceMode,
-                useRealtimeBlur = state.settings.useRealtimeBlur
+                lowEndPerformanceMode = state.settings.lowEndPerformanceMode || batterySaverSuspending,
+                useRealtimeBlur = state.settings.useRealtimeBlur && !batterySaverSuspending
             ) {
                 GridLaunchRoot(
                     state = state,
@@ -258,17 +254,10 @@ private fun GridLaunchRoot(
 ) {
     val context = LocalContext.current
     val appRepo = viewModel.appIndexRepository
-    val coroutineScope = rememberCoroutineScope()
     var selectedAppForMenu by remember { mutableStateOf<AppRecord?>(null) }
     var openFolder by remember { mutableStateOf<DrawerFolder?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showWallpaperDialog by remember { mutableStateOf(false) }
-
-    var containerHeightPx by remember { mutableFloatStateOf(1600f) }
-    val drawerProgress = remember { Animatable(0f) }
-    val drawerExitOffset = remember { Animatable(0f) }
-    var isDraggingDrawer by remember { mutableStateOf(false) }
-    var isBottomExiting by remember { mutableStateOf(false) }
 
     BackHandler(
         enabled = openFolder != null ||
@@ -290,43 +279,6 @@ private fun GridLaunchRoot(
         }
     }
 
-    LaunchedEffect(state.activeOverlay, isDraggingDrawer, state.settings.lowEndPerformanceMode) {
-        when (state.activeOverlay) {
-            ActiveOverlay.DRAWER -> {
-                if (!isDraggingDrawer && !isBottomExiting) {
-                    drawerExitOffset.snapTo(0f)
-                    val spec = if (state.settings.lowEndPerformanceMode) {
-                        tween<Float>(durationMillis = 190, easing = FastOutSlowInEasing)
-                    } else {
-                        spring<Float>(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    }
-                    drawerProgress.animateTo(1f, animationSpec = spec)
-                }
-            }
-            ActiveOverlay.NONE -> {
-                if (!isDraggingDrawer && !isBottomExiting) {
-                    drawerExitOffset.snapTo(0f)
-                    if (drawerProgress.value > 0f) {
-                        val spec = tween<Float>(
-                            durationMillis = if (state.settings.lowEndPerformanceMode) 160 else 210,
-                            easing = FastOutSlowInEasing
-                        )
-                        drawerProgress.animateTo(0f, animationSpec = spec)
-                    }
-                }
-            }
-            else -> {
-                isDraggingDrawer = false
-                isBottomExiting = false
-                drawerExitOffset.snapTo(0f)
-                drawerProgress.snapTo(0f)
-            }
-        }
-    }
-
     val homeScale by animateFloatAsState(
         targetValue = if (state.activeOverlay == ActiveOverlay.HOME_MENU) 0.90f else 1f,
         label = "homeScale"
@@ -336,23 +288,14 @@ private fun GridLaunchRoot(
         resolveIconShape(state.settings.iconShape)
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .onSizeChanged { size ->
-                if (size.height > 0) {
-                    containerHeightPx = size.height.toFloat()
-                }
-            }
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         // 1. Curated Preview-Style Home Screen + Built-In Wallpaper Layer
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val totalScale = homeScale * (1f - drawerProgress.value * 0.04f)
-                    scaleX = totalScale
-                    scaleY = totalScale
+                    scaleX = homeScale
+                    scaleY = homeScale
                 }
                 .then(
                     if (state.activeOverlay == ActiveOverlay.HOME_MENU) {
@@ -385,107 +328,8 @@ private fun GridLaunchRoot(
                 appIndexRepository = appRepo,
                 iconShape = iconShapeSpec,
                 onOpenFolder = { openFolder = it },
-                onAppLongPress = { selectedAppForMenu = it },
-                onDrawerDragStart = {
-                    isBottomExiting = false
-                    isDraggingDrawer = true
-                    coroutineScope.launch { drawerExitOffset.snapTo(0f) }
-                },
-                onDrawerDragDelta = { deltaY ->
-                    coroutineScope.launch {
-                        val next = (drawerProgress.value - (deltaY / containerHeightPx)).coerceIn(0f, 1f)
-                        drawerProgress.snapTo(next)
-                    }
-                },
-                onDrawerDragEnd = { lastDeltaY ->
-                    val currentP = drawerProgress.value
-                    val shouldOpen = when {
-                        lastDeltaY < -6f && currentP > 0.06f -> true
-                        lastDeltaY > 6f && currentP < 0.85f -> false
-                        else -> currentP >= 0.28f
-                    }
-                    if (shouldOpen) {
-                        viewModel.setOverlay(ActiveOverlay.DRAWER)
-                    }
-                    isDraggingDrawer = false
-                }
+                onAppLongPress = { selectedAppForMenu = it }
             )
-        }
-
-        // 1b. Interactive Finger-Tracking App Drawer Layer
-        if (state.activeOverlay == ActiveOverlay.DRAWER || drawerProgress.value > 0.001f || isDraggingDrawer) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        val p = drawerProgress.value
-                        translationY = ((1f - p) * containerHeightPx) + drawerExitOffset.value
-                        alpha = (p / 0.12f).coerceIn(0f, 1f)
-                    }
-            ) {
-                AppDrawerOverlay(
-                    state = state,
-                    viewModel = viewModel,
-                    appIndexRepository = appRepo,
-                    iconShape = iconShapeSpec,
-                    onOpenFolder = { openFolder = it },
-                    onCreateFolder = { showCreateFolderDialog = true },
-                    onAppLongPress = { selectedAppForMenu = it },
-                    onTopDragStart = {
-                        isBottomExiting = false
-                        isDraggingDrawer = true
-                        coroutineScope.launch { drawerExitOffset.snapTo(0f) }
-                    },
-                    onTopDragDelta = { deltaY ->
-                        coroutineScope.launch {
-                            val next = (drawerProgress.value - (deltaY / containerHeightPx)).coerceIn(0f, 1f)
-                            drawerProgress.snapTo(next)
-                        }
-                    },
-                    onTopDragEnd = { lastDeltaY ->
-                        val p = drawerProgress.value
-                        val shouldClose = (lastDeltaY > 6f && p < 0.94f) || p < 0.72f
-                        if (shouldClose) {
-                            viewModel.setOverlay(ActiveOverlay.NONE)
-                        }
-                        isDraggingDrawer = false
-                    },
-                    onBottomExitDragStart = {
-                        isBottomExiting = false
-                    },
-                    onBottomExitDragDelta = { deltaY ->
-                        coroutineScope.launch {
-                            drawerExitOffset.snapTo((drawerExitOffset.value + deltaY).coerceAtMost(0f))
-                        }
-                    },
-                    onBottomExitDragEnd = { lastDeltaY ->
-                        val offset = drawerExitOffset.value
-                        val shouldClose = (lastDeltaY < -6f && offset < -35f) || offset < -130f
-                        coroutineScope.launch {
-                            if (shouldClose) {
-                                isBottomExiting = true
-                                drawerExitOffset.animateTo(
-                                    targetValue = -containerHeightPx,
-                                    animationSpec = tween(
-                                        durationMillis = if (state.settings.lowEndPerformanceMode) 140 else 200,
-                                        easing = FastOutSlowInEasing
-                                    )
-                                )
-                                drawerProgress.snapTo(0f)
-                                drawerExitOffset.snapTo(0f)
-                                viewModel.setOverlay(ActiveOverlay.NONE)
-                                isBottomExiting = false
-                            } else {
-                                drawerExitOffset.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
-                                )
-                            }
-                        }
-                    },
-                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
-                )
-            }
         }
 
         // 2. Active Overlays
@@ -508,7 +352,16 @@ private fun GridLaunchRoot(
                     LauncherPermissionsManager.openDefaultHomeSettings(context)
                 }
             )
-            ActiveOverlay.DRAWER -> Unit
+            ActiveOverlay.DRAWER -> AppDrawerOverlay(
+                state = state,
+                viewModel = viewModel,
+                appIndexRepository = appRepo,
+                iconShape = iconShapeSpec,
+                onOpenFolder = { openFolder = it },
+                onCreateFolder = { showCreateFolderDialog = true },
+                onAppLongPress = { selectedAppForMenu = it },
+                onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+            )
             ActiveOverlay.SETTINGS -> LauncherSettingsScreen(
                 state = state,
                 viewModel = viewModel,
@@ -848,10 +701,7 @@ private fun HomeScreenContent(
     appIndexRepository: AppIndexRepository,
     iconShape: Shape,
     onOpenFolder: (DrawerFolder) -> Unit,
-    onAppLongPress: (AppRecord) -> Unit,
-    onDrawerDragStart: () -> Unit,
-    onDrawerDragDelta: (Float) -> Unit,
-    onDrawerDragEnd: (Float) -> Unit
+    onAppLongPress: (AppRecord) -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
     val context = LocalContext.current
@@ -891,9 +741,7 @@ private fun HomeScreenContent(
                 vaultGestureMode = state.settings.vaultGestureMode,
                 onOpenHomeMenu = { viewModel.setOverlay(ActiveOverlay.HOME_MENU) },
                 onDoubleTapLock = { viewModel.onDoubleTapHomeBlankSpace() },
-                onDrawerDragStart = onDrawerDragStart,
-                onDrawerDragDelta = onDrawerDragDelta,
-                onDrawerDragEnd = onDrawerDragEnd,
+                onSwipeUpOpenDrawer = { viewModel.setOverlay(ActiveOverlay.DRAWER) },
                 onSwipeDownSplitPanel = { viewModel.setActivePanel(it) },
                 onOpenHiddenVaultGesture = { viewModel.openVaultByGesture() }
             )
@@ -1541,12 +1389,6 @@ private fun AppDrawerOverlay(
     onOpenFolder: (DrawerFolder) -> Unit,
     onCreateFolder: () -> Unit,
     onAppLongPress: (AppRecord) -> Unit,
-    onTopDragStart: () -> Unit,
-    onTopDragDelta: (Float) -> Unit,
-    onTopDragEnd: (Float) -> Unit,
-    onBottomExitDragStart: () -> Unit,
-    onBottomExitDragDelta: (Float) -> Unit,
-    onBottomExitDragEnd: (Float) -> Unit,
     onClose: () -> Unit
 ) {
     val tokens = LocalGridLaunchTokens.current
@@ -1563,7 +1405,9 @@ private fun AppDrawerOverlay(
         SearchUtils.matchQuickSettings(state.drawerSearchQuery)
     }
 
+    var dragDownY by remember { mutableFloatStateOf(0f) }
     var overscrollUpY by remember { mutableFloatStateOf(0f) }
+    var bottomSwipeUpY by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(gridState.isScrollInProgress) {
         if (!gridState.isScrollInProgress) {
@@ -1594,26 +1438,32 @@ private fun AppDrawerOverlay(
 
     val iconSize = state.settings.iconSizeDp.dp
     val showLabels = state.settings.showAppLabels
-    val drawerCornerShape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .clip(drawerCornerShape)
-            .background(tokens.drawerBackgroundColor, drawerCornerShape)
+            .background(tokens.drawerBackgroundColor)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(top = 8.dp, start = 14.dp, end = 6.dp, bottom = 6.dp)
     ) {
-        // Top Drag Handle (drag down 1:1 with finger to close drawer)
+        // Top Drag Handle (swipe down here to close drawer)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .windowVerticalDragGestures(
-                    onDragStart = onTopDragStart,
-                    onVerticalDrag = onTopDragDelta,
-                    onDragEnd = onTopDragEnd
-                )
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount ->
+                            dragDownY += dragAmount
+                            if (dragDownY > 90f) {
+                                dragDownY = 0f
+                                onClose()
+                            }
+                        },
+                        onDragEnd = { dragDownY = 0f },
+                        onDragCancel = { dragDownY = 0f }
+                    )
+                }
                 .padding(bottom = 10.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -2004,16 +1854,24 @@ private fun AppDrawerOverlay(
             }
         }
 
-        // Bottom Swipe-Up-to-Home Bar (follows finger 1:1 upward off-screen)
+        // Bottom Swipe-Up-to-Home Bar
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(end = 8.dp)
-                .windowVerticalDragGestures(
-                    onDragStart = onBottomExitDragStart,
-                    onVerticalDrag = onBottomExitDragDelta,
-                    onDragEnd = onBottomExitDragEnd
-                )
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { _, dragAmount ->
+                            bottomSwipeUpY += dragAmount
+                            if (bottomSwipeUpY < -60f) {
+                                bottomSwipeUpY = 0f
+                                onClose()
+                            }
+                        },
+                        onDragEnd = { bottomSwipeUpY = 0f },
+                        onDragCancel = { bottomSwipeUpY = 0f }
+                    )
+                }
                 .clickable(onClick = onClose)
                 .padding(top = 6.dp, bottom = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,

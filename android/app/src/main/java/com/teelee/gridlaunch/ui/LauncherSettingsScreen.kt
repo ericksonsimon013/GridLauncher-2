@@ -177,10 +177,18 @@ fun LauncherSettingsScreen(
         // Section 1b: Voice AI & Screen Automation
         SettingsCard(title = "Voice AI & Screen Automation") {
             Text(
-                "Checklist: ${state.permissionChecklist.grantedCount}/5 permissions · Wake phrase: \"${settings.voiceWakePhrase}\"",
+                "Checklist: ${state.permissionChecklist.grantedCount}/6 permissions · Wake phrase: \"${settings.voiceWakePhrase}\"",
                 style = MaterialTheme.typography.bodySmall,
                 color = tokens.secondaryTextColor
             )
+            if (state.isPowerSaveActive && settings.respectBatterySaver) {
+                Text(
+                    "Battery Saver active — Voice AI & heavy effects paused (auto-restores when Battery Saver turns OFF)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
             Text("Activation Mode", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
@@ -202,10 +210,62 @@ fun LauncherSettingsScreen(
             }
 
             SettingsToggleRow(
+                title = "Respect Battery Saver",
+                subtitle = "Pause hands-free listening, bubble idle fade & blur when Battery Saver turns ON",
+                checked = settings.respectBatterySaver,
+                onCheckedChange = { viewModel.setRespectBatterySaver(it) }
+            )
+
+            SettingsToggleRow(
+                title = "Hide Bubble During Battery Saver",
+                subtitle = "Completely hide floating bubble while Battery Saver is active",
+                checked = settings.hideBubbleInBatterySaver,
+                onCheckedChange = { viewModel.setHideBubbleInBatterySaver(it) }
+            )
+
+            SettingsToggleRow(
+                title = "Confirm Before Sending Messages",
+                subtitle = "Show a 3s Cancel / Send Now pill before pressing Send in chats",
+                checked = settings.voiceConfirmBeforeSend,
+                onCheckedChange = { viewModel.setVoiceConfirmBeforeSend(it) }
+            )
+
+            Text("Bubble Appearance", style = MaterialTheme.typography.labelMedium, color = tokens.onScrimColor)
+
+            SettingsToggleRow(
                 title = "Floating Accessibility Bubble",
                 subtitle = "Draggable espresso-brown Voice AI bubble over all apps",
                 checked = settings.voiceBubbleEnabled,
                 onCheckedChange = { viewModel.setVoiceBubbleEnabled(it) }
+            )
+
+            Text(
+                "Bubble Transparency: ${settings.voiceBubbleOpacity}%",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onScrimColor
+            )
+            Slider(
+                value = settings.voiceBubbleOpacity.toFloat(),
+                onValueChange = { viewModel.setVoiceBubbleOpacity(it.toInt()) },
+                valueRange = 15f..100f
+            )
+
+            Text(
+                "Bubble Size: ${settings.voiceBubbleSizeDp} dp (comfortable 48 dp touch zone)",
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.onScrimColor
+            )
+            Slider(
+                value = settings.voiceBubbleSizeDp.toFloat(),
+                onValueChange = { viewModel.setVoiceBubbleSizeDp(it.toInt()) },
+                valueRange = 24f..64f
+            )
+
+            SettingsToggleRow(
+                title = "Idle Auto-Fade (3s)",
+                subtitle = "Dim bubble to 15% opacity after 3s idle so it stays out of the way",
+                checked = settings.voiceBubbleAutoFade,
+                onCheckedChange = { viewModel.setVoiceBubbleAutoFade(it) }
             )
 
             Button(
@@ -219,7 +279,7 @@ fun LauncherSettingsScreen(
                 onClick = { viewModel.openVoiceOnboardingChecklist() },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Permission Setup Checklist (${state.permissionChecklist.grantedCount}/5)")
+                Text("Permission Setup Checklist (${state.permissionChecklist.grantedCount}/6)")
             }
         }
 

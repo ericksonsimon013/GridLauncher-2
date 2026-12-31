@@ -18,19 +18,24 @@ data class PermissionChecklistStatus(
     val microphoneGranted: Boolean = false,
     val accessibilityGranted: Boolean = false,
     val notificationAccessGranted: Boolean = false,
+    val readContactsGranted: Boolean = false,
+    val callPhoneGranted: Boolean = false,
     val writeSettingsGranted: Boolean = false,
     val dndPolicyGranted: Boolean = false
 ) {
+    val contactsPhoneGranted: Boolean get() = readContactsGranted && callPhoneGranted
+
     val grantedCount: Int
         get() = listOf(
             microphoneGranted,
             accessibilityGranted,
             notificationAccessGranted,
+            contactsPhoneGranted,
             writeSettingsGranted,
             dndPolicyGranted
         ).count { it }
 
-    val allGranted: Boolean get() = grantedCount == 5
+    val allGranted: Boolean get() = grantedCount == 6
 }
 
 /**
@@ -71,6 +76,18 @@ object LauncherPermissionsManager {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
 
+    fun hasReadContactsPermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED
+
+    fun hasCallPhonePermission(context: Context): Boolean =
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+
     fun isAccessibilityServiceEnabled(context: Context): Boolean {
         if (GridLockAccessibilityService.isEnabled()) return true
         val enabled = Settings.Secure.getString(
@@ -90,6 +107,8 @@ object LauncherPermissionsManager {
             microphoneGranted = hasRecordAudioPermission(context),
             accessibilityGranted = isAccessibilityServiceEnabled(context),
             notificationAccessGranted = GridNotificationListener.isEnabled(context),
+            readContactsGranted = hasReadContactsPermission(context),
+            callPhoneGranted = hasCallPhonePermission(context),
             writeSettingsGranted = Settings.System.canWrite(context),
             dndPolicyGranted = nm.isNotificationPolicyAccessGranted
         )

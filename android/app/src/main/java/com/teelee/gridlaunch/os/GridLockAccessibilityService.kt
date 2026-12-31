@@ -28,39 +28,63 @@ import com.teelee.gridlaunch.MainActivity
 import com.teelee.gridlaunch.R
 import com.teelee.gridlaunch.data.LauncherPreferencesStore
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
  * Lightweight AccessibilityService powering:
  * 1. Floating "Hi Translate"-style draggable Voice AI bubble (TYPE_ACCESSIBILITY_OVERLAY)
- * 2. Compact espresso-brown feedback pill over all apps
- * 3. Screen automation (tap visible buttons/text, scroll, type into focused fields, global nav)
- * 4. Optional double-tap lock & screenshot (zero DeviceAdmin, zero keyguard bypass)
+ *    with live Opacity (15-100%), live Size (24-64dp + comfortable touch padding),
+ *    3s Idle Auto-Fade, Battery Saver respect, & persisted screen-edge placement.
+ * 2. Compact espresso-brown feedback pill over all apps (with optional Cancel/Send countdown).
+ * 3. Screen automation via text, contentDescription, viewIdResourceName, & clickable parents.
  */
 class GridLockAccessibilityService : AccessibilityService() {
 
     private var windowManager: WindowManager? = null
     private var serviceScope: CoroutineScope? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var prefsStore: LauncherPreferencesStore? = null
 
-    private var bubbleView: FrameLayout? = null
+    private var bubbleTouchContainer: FrameLayout? = null
+    private var bubbleVisibleCircle: FrameLayout? = null
+    private var bubbleIconView: ImageView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var bubbleBgDrawable: GradientDrawable? = null
     private var edgeSnapAnimator: ValueAnimator? = null
+    private var fadeAnimator: ValueAnimator? = null
 
     private var quickMenuBackdrop: FrameLayout? = null
     private var feedbackPillView: LinearLayout? = null
     private var feedbackTitleText: TextView? = null
     private var feedbackSubText: TextView? = null
+    private var feedbackActionRow: LinearLayout? = null
+    private var feedbackCancelBtn: TextView? = null
+    private var feedbackConfirmBtn: TextView? = null
 
     private var bubblePrefEnabled: Boolean = true
     private var sessionHidden: Boolean = false
+    private var bubbleOpacityPercent: Int = 92
+    private var bubbleSizeDp: Int = 34
+    private var bubbleAutoFade: Boolean = true
+    private var bubbleEdge: String = "right"
+    private var bubbleYFraction: Float = 0.44f
+    private var batterySaverPaused: Boolean = false
+    private var hideDuringBatterySaver: Boolean = false
+    private var isListeningNow: Boolean = false
+    private var isIdleFaded: Boolean = false
+
+    private val idleFadeRunnable = Runnable {
+        if (bubbleAutoFade && !batterySaverPaused && !isListeningNow) {
+            isIdleFaded = true
+            animateBubbleAlpha(0.15f)
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -69,28 +93,49 @@ class GridLockAccessibilityService : AccessibilityService() {
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         serviceScope = scope
+        val store = LauncherPreferencesStore(applicationContext)
+        prefsStore = store
 
-        val prefsStore = LauncherPreferencesStore(applicationContext)
         scope.launch {
-            prefsStore.settingsFlow
-                .map { it.voiceBubbleEnabled }
-                .distinctUntilChanged()
-                .collect { enabled ->
-                    bubblePrefEnabled = enabled
-                    if (enabled) {
-                        sessionHidden = false
+            combine(
+                store.settingsFlow,
+                BatterySaverMonitor.isPowerSaveMode
+            ) { prefs, powerSaveOn ->
+                prefs to powerSaveOn
+            }.collect { (prefs, powerSaveOn) ->
+                bubblePrefEnabled = prefs.voiceBubbleEnabled
+                bubbleOpacityPercent = prefs.voiceBubbleOpacity.coerceIn(15, 100)
+                bubbleSizeDp = prefs.voiceBubbleSizeDp.coerceIn(24, 64)
+                bubbleAutoFade = prefs.voiceBubbleAutoFade
+                bubbleEdge = prefs.voiceBubbleEdge
+                bubbleYFraction = prefs.voiceBubbleYFraction
+                hideDuringBatterySaver = prefs.hideBubbleInBatterySaver
+                batterySaverPaused = powerSaveOn && prefs.respectBatterySaver
+
+                val shouldShow = bubblePrefEnabled && !sessionHidden && !(batterySaverPaused && hideDuringBatterySaver)
+                if (shouldShow) {
+                    if (bubbleTouchContainer == null) {
                         ensureBubbleShown()
                     } else {
-                        removeBubbleView()
+                        applyLiveBubbleAppearance()
                     }
+                } else {
+                    removeBubbleView()
                 }
+            }
         }
 
         scope.launch {
             VoiceCommandEngine.overlayState.collect { ui ->
+                isListeningNow = ui.isListening
                 updateBubbleListeningStyle(ui.isListening)
+                if (ui.isListening) {
+                    wakeBubbleFromIdle()
+                } else {
+                    scheduleIdleFade()
+                }
                 if (ui.isPillVisible) {
-                    showOrUpdateFeedbackPill(ui.heardLine, ui.actionLine)
+                    showOrUpdateFeedbackPill(ui)
                 } else {
                     removeFeedbackPill()
                 }
@@ -107,7 +152,9 @@ class GridLockAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(idleFadeRunnable)
         edgeSnapAnimator?.cancel()
+        fadeAnimator?.cancel()
         removeQuickMenu()
         removeFeedbackPill()
         removeBubbleView()
@@ -125,10 +172,13 @@ class GridLockAccessibilityService : AccessibilityService() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun ensureBubbleShown() {
-        if (!bubblePrefEnabled || sessionHidden || bubbleView != null) return
+        if (!bubblePrefEnabled || sessionHidden || (batterySaverPaused && hideDuringBatterySaver)) return
+        if (bubbleTouchContainer != null) return
         val wm = windowManager ?: return
 
-        val bubbleSize = dp(54f)
+        val visiblePx = dp(bubbleSizeDp.toFloat())
+        val touchBoxPx = max(visiblePx, dp(48f))
+        val iconPadPx = (visiblePx * 0.25f).toInt().coerceAtLeast(dp(5f))
         val marginPx = dp(10f)
         val metrics = resources.displayMetrics
         val screenW = metrics.widthPixels
@@ -137,21 +187,20 @@ class GridLockAccessibilityService : AccessibilityService() {
         val bg = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(0xE8211814.toInt())
-            setStroke(dp(2f), 0xFFD8B48A.toInt())
+            setStroke(dp(1.8f).coerceAtLeast(2), 0xFFD8B48A.toInt())
         }
         bubbleBgDrawable = bg
 
         val icon = ImageView(this).apply {
             setImageResource(R.drawable.ic_voice_bubble)
             setColorFilter(0xFFD8B48A.toInt())
-            val pad = dp(13f)
-            setPadding(pad, pad, pad, pad)
+            setPadding(iconPadPx, iconPadPx, iconPadPx, iconPadPx)
         }
+        bubbleIconView = icon
 
-        val container = FrameLayout(this).apply {
+        val circleView = FrameLayout(this).apply {
             background = bg
-            elevation = dp(8f).toFloat()
-            contentDescription = "GridLaunch Voice AI Bubble"
+            elevation = dp(6f).toFloat()
             addView(
                 icon,
                 FrameLayout.LayoutParams(
@@ -160,17 +209,28 @@ class GridLockAccessibilityService : AccessibilityService() {
                 )
             )
         }
+        bubbleVisibleCircle = circleView
 
+        val touchContainer = FrameLayout(this).apply {
+            contentDescription = "GridLaunch Voice AI Bubble"
+            addView(
+                circleView,
+                FrameLayout.LayoutParams(visiblePx, visiblePx, Gravity.CENTER)
+            )
+        }
+
+        val initialAlpha = computeTargetAlpha()
         val params = WindowManager.LayoutParams(
-            bubbleSize,
-            bubbleSize,
+            touchBoxPx,
+            touchBoxPx,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenW - bubbleSize - marginPx
-            y = (screenH * 0.44f).toInt()
+            x = if (bubbleEdge == "left") marginPx else screenW - touchBoxPx - marginPx
+            y = (screenH * bubbleYFraction).toInt().coerceIn(dp(44f), (screenH - touchBoxPx - dp(72f)).coerceAtLeast(dp(44f)))
+            alpha = initialAlpha
         }
 
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
@@ -182,13 +242,14 @@ class GridLockAccessibilityService : AccessibilityService() {
         var longPressed = false
         val longPressRunnable = Runnable {
             longPressed = true
-            showBubbleQuickMenu(params.x, params.y, bubbleSize)
+            showBubbleQuickMenu(params.x, params.y, touchBoxPx)
         }
 
-        container.setOnTouchListener { _, event ->
+        touchContainer.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     edgeSnapAnimator?.cancel()
+                    wakeBubbleFromIdle()
                     startX = params.x
                     startY = params.y
                     downRawX = event.rawX
@@ -208,9 +269,10 @@ class GridLockAccessibilityService : AccessibilityService() {
                     if (isDragging && !longPressed) {
                         val curW = resources.displayMetrics.widthPixels
                         val curH = resources.displayMetrics.heightPixels
-                        params.x = (startX + dx.toInt()).coerceIn(marginPx / 2, curW - bubbleSize - marginPx / 2)
-                        params.y = (startY + dy.toInt()).coerceIn(dp(44f), curH - bubbleSize - dp(72f))
-                        runCatching { wm.updateViewLayout(container, params) }
+                        val curBox = params.width
+                        params.x = (startX + dx.toInt()).coerceIn(marginPx / 2, curW - curBox - marginPx / 2)
+                        params.y = (startY + dy.toInt()).coerceIn(dp(44f), (curH - curBox - dp(72f)).coerceAtLeast(dp(44f)))
+                        runCatching { wm.updateViewLayout(touchContainer, params) }
                     }
                     true
                 }
@@ -220,32 +282,136 @@ class GridLockAccessibilityService : AccessibilityService() {
                         if (!isDragging) {
                             onBubbleTapped()
                         } else {
-                            snapBubbleToNearestEdge(container, params, bubbleSize, marginPx)
+                            snapBubbleToNearestEdge(touchContainer, params, marginPx)
                         }
                     }
+                    scheduleIdleFade()
                     true
                 }
                 else -> false
             }
         }
 
-        if (runCatching { wm.addView(container, params) }.isSuccess) {
-            bubbleView = container
+        if (runCatching { wm.addView(touchContainer, params) }.isSuccess) {
+            bubbleTouchContainer = touchContainer
             bubbleParams = params
+            touchContainer.alpha = initialAlpha
+            scheduleIdleFade()
+        }
+    }
+
+    private fun applyLiveBubbleAppearance() {
+        val container = bubbleTouchContainer ?: return
+        val circle = bubbleVisibleCircle ?: return
+        val icon = bubbleIconView ?: return
+        val params = bubbleParams ?: return
+        val wm = windowManager ?: return
+
+        val visiblePx = dp(bubbleSizeDp.toFloat())
+        val touchBoxPx = max(visiblePx, dp(48f))
+        val iconPadPx = (visiblePx * 0.25f).toInt().coerceAtLeast(dp(5f))
+
+        (circle.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.width = visiblePx
+            lp.height = visiblePx
+            lp.gravity = Gravity.CENTER
+            circle.layoutParams = lp
+        }
+        icon.setPadding(iconPadPx, iconPadPx, iconPadPx, iconPadPx)
+
+        val screenW = resources.displayMetrics.widthPixels
+        val marginPx = dp(10f)
+        val targetAlpha = computeTargetAlpha()
+
+        params.width = touchBoxPx
+        params.height = touchBoxPx
+        params.x = if (bubbleEdge == "left") marginPx else screenW - touchBoxPx - marginPx
+        params.alpha = targetAlpha
+
+        container.alpha = targetAlpha
+        if (container.isAttachedToWindow) {
+            runCatching { wm.updateViewLayout(container, params) }
+        }
+        if (batterySaverPaused) {
+            mainHandler.removeCallbacks(idleFadeRunnable)
+        } else {
+            scheduleIdleFade()
+        }
+    }
+
+    private fun computeTargetAlpha(): Float {
+        if (batterySaverPaused) {
+            return (bubbleOpacityPercent / 100f).coerceAtMost(0.42f)
+        }
+        if (isIdleFaded && bubbleAutoFade && !isListeningNow) {
+            return 0.15f
+        }
+        return (bubbleOpacityPercent / 100f).coerceIn(0.15f, 1.0f)
+    }
+
+    private fun wakeBubbleFromIdle() {
+        mainHandler.removeCallbacks(idleFadeRunnable)
+        isIdleFaded = false
+        animateBubbleAlpha(computeTargetAlpha())
+    }
+
+    private fun scheduleIdleFade() {
+        mainHandler.removeCallbacks(idleFadeRunnable)
+        if (!batterySaverPaused && bubbleAutoFade && !isListeningNow && bubbleTouchContainer != null) {
+            mainHandler.postDelayed(idleFadeRunnable, 3000L)
+        }
+    }
+
+    private fun animateBubbleAlpha(targetAlpha: Float) {
+        val container = bubbleTouchContainer ?: return
+        val params = bubbleParams ?: return
+        val wm = windowManager ?: return
+        fadeAnimator?.cancel()
+        if (batterySaverPaused) {
+            container.alpha = targetAlpha
+            params.alpha = targetAlpha
+            if (container.isAttachedToWindow) runCatching { wm.updateViewLayout(container, params) }
+            return
+        }
+        fadeAnimator = ValueAnimator.ofFloat(params.alpha, targetAlpha).apply {
+            duration = 220L
+            addUpdateListener { anim ->
+                val v = anim.animatedValue as Float
+                container.alpha = v
+                params.alpha = v
+                if (container.isAttachedToWindow) {
+                    runCatching { wm.updateViewLayout(container, params) }
+                }
+            }
+            start()
         }
     }
 
     private fun snapBubbleToNearestEdge(
         view: View,
         params: WindowManager.LayoutParams,
-        bubbleSize: Int,
         marginPx: Int
     ) {
         val wm = windowManager ?: return
         val screenW = resources.displayMetrics.widthPixels
-        val center = params.x + bubbleSize / 2
-        val targetX = if (center < screenW / 2) marginPx else screenW - bubbleSize - marginPx
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val boxW = params.width
+        val center = params.x + boxW / 2
+        val snapLeft = center < screenW / 2
+        val targetX = if (snapLeft) marginPx else screenW - boxW - marginPx
+        val newEdge = if (snapLeft) "left" else "right"
+        val newYFraction = (params.y.toFloat() / screenH.toFloat()).coerceIn(0.08f, 0.85f)
+
+        serviceScope?.launch {
+            prefsStore?.setVoiceBubblePosition(newEdge, newYFraction)
+        }
+
         edgeSnapAnimator?.cancel()
+        if (batterySaverPaused) {
+            params.x = targetX
+            if (view.isAttachedToWindow) runCatching { wm.updateViewLayout(view, params) }
+            return
+        }
         edgeSnapAnimator = ValueAnimator.ofInt(params.x, targetX).apply {
             duration = 180L
             interpolator = DecelerateInterpolator()
@@ -261,12 +427,12 @@ class GridLockAccessibilityService : AccessibilityService() {
 
     private fun updateBubbleListeningStyle(listening: Boolean) {
         val bg = bubbleBgDrawable ?: return
-        if (listening) {
+        if (listening && !batterySaverPaused) {
             bg.setColor(0xF0382419.toInt())
-            bg.setStroke(dp(2.5f), 0xFF34D399.toInt())
+            bg.setStroke(dp(2.2f).coerceAtLeast(2), 0xFF34D399.toInt())
         } else {
             bg.setColor(0xE8211814.toInt())
-            bg.setStroke(dp(2f), 0xFFD8B48A.toInt())
+            bg.setStroke(dp(1.8f).coerceAtLeast(2), 0xFFD8B48A.toInt())
         }
     }
 
@@ -282,7 +448,7 @@ class GridLockAccessibilityService : AccessibilityService() {
         VoiceCommandEngine.startListening(applicationContext)
     }
 
-    private fun showBubbleQuickMenu(bubbleX: Int, bubbleY: Int, bubbleSize: Int) {
+    private fun showBubbleQuickMenu(bubbleX: Int, bubbleY: Int, boxSize: Int) {
         removeQuickMenu()
         val wm = windowManager ?: return
 
@@ -333,7 +499,7 @@ class GridLockAccessibilityService : AccessibilityService() {
                 }
             }
             val lp = LinearLayout.LayoutParams(
-                dp(205f),
+                dp(215f),
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = dp(6f)
@@ -345,16 +511,16 @@ class GridLockAccessibilityService : AccessibilityService() {
             sessionHidden = true
             removeBubbleView()
         }
-        addMenuItem("Open Voice Setup") {
+        addMenuItem("Voice Setup & Appearance") {
             launchMainRoute("voice_setup")
         }
         addMenuItem("Open GridLaunch Home") {
             launchMainRoute(null)
         }
 
-        val menuW = dp(233f)
-        val onRightHalf = bubbleX + bubbleSize / 2 > screenW / 2
-        val targetX = if (onRightHalf) (bubbleX - menuW - dp(8f)).coerceAtLeast(dp(12f)) else (bubbleX + bubbleSize + dp(8f)).coerceAtMost(screenW - menuW - dp(12f))
+        val menuW = dp(243f)
+        val onRightHalf = bubbleX + boxSize / 2 > screenW / 2
+        val targetX = if (onRightHalf) (bubbleX - menuW - dp(8f)).coerceAtLeast(dp(12f)) else (bubbleX + boxSize + dp(8f)).coerceAtMost(screenW - menuW - dp(12f))
         val targetY = bubbleY.coerceIn(dp(60f), (screenH - dp(240f)).coerceAtLeast(dp(60f)))
 
         val menuLp = FrameLayout.LayoutParams(
@@ -387,8 +553,13 @@ class GridLockAccessibilityService : AccessibilityService() {
     }
 
     private fun removeBubbleView() {
-        val view = bubbleView ?: return
-        bubbleView = null
+        mainHandler.removeCallbacks(idleFadeRunnable)
+        edgeSnapAnimator?.cancel()
+        fadeAnimator?.cancel()
+        val view = bubbleTouchContainer ?: return
+        bubbleTouchContainer = null
+        bubbleVisibleCircle = null
+        bubbleIconView = null
         bubbleParams = null
         bubbleBgDrawable = null
         if (view.isAttachedToWindow) {
@@ -396,7 +567,7 @@ class GridLockAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun showOrUpdateFeedbackPill(heardLine: String, actionLine: String) {
+    private fun showOrUpdateFeedbackPill(ui: VoiceOverlayUiState) {
         val wm = windowManager ?: return
         if (feedbackPillView == null) {
             val pillBg = GradientDrawable().apply {
@@ -416,6 +587,41 @@ class GridLockAccessibilityService : AccessibilityService() {
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
             }
+
+            fun makePillBtn(label: String, bgHex: Int, fgHex: Int, onTap: () -> Unit): TextView {
+                val btnBg = GradientDrawable().apply {
+                    cornerRadius = dp(12f).toFloat()
+                    setColor(bgHex)
+                }
+                return TextView(this).apply {
+                    text = label
+                    setTextColor(fgHex)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    background = btnBg
+                    setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
+                    setOnClickListener { onTap() }
+                }
+            }
+
+            val cancelBtn = makePillBtn("Cancel", 0xFF3A2821.toInt(), 0xFFF6EFE8.toInt()) {
+                VoiceCommandEngine.cancelPendingConfirmation()
+            }
+            val confirmBtn = makePillBtn("Send Now", 0xFFD8B48A.toInt(), 0xFF17110E.toInt()) {
+                VoiceCommandEngine.confirmPendingSendNow()
+            }
+            val actionRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(8f), 0, 0)
+                addView(cancelBtn)
+                addView(
+                    confirmBtn,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { leftMargin = dp(8f) }
+                )
+            }
+
             val pill = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = pillBg
@@ -423,9 +629,10 @@ class GridLockAccessibilityService : AccessibilityService() {
                 setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
                 addView(titleTv)
                 addView(subTv)
+                addView(actionRow)
             }
             val params = WindowManager.LayoutParams(
-                (resources.displayMetrics.widthPixels * 0.88f).toInt(),
+                (resources.displayMetrics.widthPixels * 0.90f).toInt(),
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
@@ -438,13 +645,17 @@ class GridLockAccessibilityService : AccessibilityService() {
                 feedbackPillView = pill
                 feedbackTitleText = titleTv
                 feedbackSubText = subTv
+                feedbackActionRow = actionRow
+                feedbackCancelBtn = cancelBtn
+                feedbackConfirmBtn = confirmBtn
             }
         }
-        feedbackTitleText?.text = heardLine
+        feedbackTitleText?.text = ui.heardLine
         feedbackSubText?.apply {
-            text = actionLine
-            visibility = if (actionLine.isBlank()) View.GONE else View.VISIBLE
+            text = ui.actionLine
+            visibility = if (ui.actionLine.isBlank()) View.GONE else View.VISIBLE
         }
+        feedbackActionRow?.visibility = if (ui.showSendConfirmation) View.VISIBLE else View.GONE
     }
 
     private fun removeFeedbackPill() {
@@ -452,6 +663,9 @@ class GridLockAccessibilityService : AccessibilityService() {
         feedbackPillView = null
         feedbackTitleText = null
         feedbackSubText = null
+        feedbackActionRow = null
+        feedbackCancelBtn = null
+        feedbackConfirmBtn = null
         if (view.isAttachedToWindow) {
             runCatching { windowManager?.removeViewImmediate(view) }
         }
@@ -535,7 +749,7 @@ class GridLockAccessibilityService : AccessibilityService() {
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
             var visited = 0
-            while (queue.isNotEmpty() && visited < 220) {
+            while (queue.isNotEmpty() && visited < 240) {
                 val node = queue.removeFirst()
                 visited++
                 if (node.isVisibleToUser && node.isScrollable) {
@@ -548,37 +762,59 @@ class GridLockAccessibilityService : AccessibilityService() {
             return false
         }
 
+        fun hasFocusedOrVisibleEditableField(): Boolean {
+            val service = instance ?: return false
+            val root = service.rootInActiveWindow ?: return false
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (focused != null && focused.isEditable) return true
+            return findFirstVisibleEditable(root) != null
+        }
+
         fun typeTextIntoFocusedField(text: String): Boolean {
             val service = instance ?: return false
             val root = service.rootInActiveWindow ?: return false
-            var target: AccessibilityNodeInfo? = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            if (target == null || !target.isEditable) {
-                val queue = ArrayDeque<AccessibilityNodeInfo>()
-                queue.add(root)
-                var visited = 0
-                while (queue.isNotEmpty() && visited < 220) {
-                    val node = queue.removeFirst()
-                    visited++
-                    if (node.isVisibleToUser && node.isEditable) {
-                        target = node
-                        break
-                    }
-                    for (i in 0 until node.childCount) {
-                        node.getChild(i)?.let { queue.addLast(it) }
-                    }
-                }
-            }
-            val editableNode = target ?: return false
+            val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            val editableNode = if (focused != null && focused.isEditable) {
+                focused
+            } else {
+                findFirstVisibleEditable(root)
+            } ?: return false
+
+            editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             val args = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
             return editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         }
 
-        fun clickNodeByText(query: String): Boolean {
+        private fun findFirstVisibleEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(root)
+            var visited = 0
+            while (queue.isNotEmpty() && visited < 240) {
+                val node = queue.removeFirst()
+                visited++
+                if (node.isVisibleToUser && node.isEditable) {
+                    return node
+                }
+                for (i in 0 until node.childCount) {
+                    node.getChild(i)?.let { queue.addLast(it) }
+                }
+            }
+            return null
+        }
+
+        /**
+         * Matches screen UI elements across text, contentDescription, AND viewIdResourceName,
+         * walking up parent nodes to locate the nearest clickable container if needed.
+         */
+        fun clickNodeByQueries(queries: List<String>): Boolean {
             val service = instance ?: return false
-            val cleanQuery = query.trim().lowercase()
-            if (cleanQuery.isBlank()) return false
+            val normalizedQueries = queries
+                .map { FuzzyStringMatcher.stripLeadingArticles(FuzzyStringMatcher.normalizeSpeech(it)) }
+                .filter { it.isNotBlank() }
+            if (normalizedQueries.isEmpty()) return false
 
             val roots = buildList {
                 service.rootInActiveWindow?.let { add(it) }
@@ -588,24 +824,28 @@ class GridLockAccessibilityService : AccessibilityService() {
             }
             if (roots.isEmpty()) return false
 
-            var bestContainsMatch: AccessibilityNodeInfo? = null
+            var bestNode: AccessibilityNodeInfo? = null
+            var bestScore = Int.MAX_VALUE
+
             for (root in roots) {
                 val queue = ArrayDeque<AccessibilityNodeInfo>()
                 queue.add(root)
                 var visited = 0
-                while (queue.isNotEmpty() && visited < 260) {
+                while (queue.isNotEmpty() && visited < 300) {
                     val node = queue.removeFirst()
                     visited++
                     if (node.isVisibleToUser) {
-                        val label = (node.text?.toString().orEmpty() + " " + node.contentDescription?.toString().orEmpty())
-                            .trim()
-                            .lowercase()
-                        if (label.isNotBlank()) {
-                            if (label == cleanQuery && tryClickSelfOrAncestor(node)) {
-                                return true
-                            }
-                            if (bestContainsMatch == null && label.contains(cleanQuery)) {
-                                bestContainsMatch = node
+                        val candidates = extractNodeSearchLabels(node)
+                        for (q in normalizedQueries) {
+                            for (cand in candidates) {
+                                val score = FuzzyStringMatcher.scoreCandidate(q, cand) ?: continue
+                                if (score == 0 && tryClickSelfOrAncestor(node)) {
+                                    return true
+                                }
+                                if (score < bestScore) {
+                                    bestScore = score
+                                    bestNode = node
+                                }
                             }
                         }
                     }
@@ -614,13 +854,28 @@ class GridLockAccessibilityService : AccessibilityService() {
                     }
                 }
             }
-            return bestContainsMatch?.let { tryClickSelfOrAncestor(it) } ?: false
+            return bestNode?.let { tryClickSelfOrAncestor(it) } ?: false
+        }
+
+        fun clickNodeByText(query: String): Boolean = clickNodeByQueries(listOf(query))
+
+        private fun extractNodeSearchLabels(node: AccessibilityNodeInfo): List<String> {
+            val list = ArrayList<String>(3)
+            node.text?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { list += it }
+            node.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() }?.let { list += it }
+            node.viewIdResourceName?.substringAfter("id/", "")
+                ?.replace('_', ' ')
+                ?.replace('-', ' ')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { list += it }
+            return list
         }
 
         private fun tryClickSelfOrAncestor(node: AccessibilityNodeInfo): Boolean {
             var current: AccessibilityNodeInfo? = node
             var depth = 0
-            while (current != null && depth < 5) {
+            while (current != null && depth < 6) {
                 if (current.isClickable && current.isEnabled) {
                     if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
                 }

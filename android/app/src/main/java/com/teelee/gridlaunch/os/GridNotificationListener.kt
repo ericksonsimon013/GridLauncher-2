@@ -34,11 +34,11 @@ data class ActiveNotificationItem(
 class GridNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        refreshNotifications()
+        if (!powerSavePaused) refreshNotifications()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        refreshNotifications()
+        if (!powerSavePaused) refreshNotifications()
     }
 
     override fun onListenerConnected() {
@@ -112,6 +112,17 @@ class GridNotificationListener : NotificationListenerService() {
     companion object {
         @Volatile
         private var instance: GridNotificationListener? = null
+
+        @Volatile
+        private var powerSavePaused: Boolean = false
+
+        fun setPowerSavePaused(paused: Boolean) {
+            val wasPaused = powerSavePaused
+            powerSavePaused = paused
+            if (wasPaused && !paused) {
+                runCatching { instance?.refreshNotifications() }
+            }
+        }
 
         private val OTP_REGEX = Regex(
             "(?i)(verification code|one[- ]time|otp|passcode).{0,24}\\b\\d{4,8}\\b"
