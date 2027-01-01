@@ -27,7 +27,7 @@ data class BoostResult(
 )
 
 /**
- * Real, Google-Play-compliant RAM booster and App Freezer engine for Nokia 2.4 (3 GB RAM).
+ * Real, Google-Play-compliant RAM booster and App Freezer engine.
  * Reads live `ActivityManager.MemoryInfo`, trims internal bitmap caches, terminates safe
  * background processes via `KILL_BACKGROUND_PROCESSES`, and supports deep-freezing apps
  * via App Info (with optional Accessibility one-tap Force Stop assistance).

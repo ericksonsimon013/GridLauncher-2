@@ -81,15 +81,20 @@ object BatterySaverMonitor {
 
             if (changed && showNoticeIfNewlyPaused) {
                 if (suspendHeavy) {
+                    val onDemandMsg = if (prefs.voiceAllowOnDemandInBatterySaver) {
+                        "Background wake paused — tap bubble anytime for Voice AI"
+                    } else {
+                        "Voice AI & heavy effects paused to save battery"
+                    }
                     VoiceCommandEngine.showTransientPill(
                         heard = "Battery Saver active",
-                        action = "Voice AI & heavy effects paused to save battery",
-                        durationMs = 2600L
+                        action = onDemandMsg,
+                        durationMs = 2800L
                     )
                 } else if (!active && prefs.respectBatterySaver) {
                     VoiceCommandEngine.showTransientPill(
                         heard = "Battery Saver turned off",
-                        action = "Voice AI & settings restored",
+                        action = "Hands-free Voice & effects restored",
                         durationMs = 2200L
                     )
                 }

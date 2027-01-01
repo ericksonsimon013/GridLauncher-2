@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * Lightweight Hands-Free Voice Activation Foreground Service optimized for 3 GB RAM:
+ * Lightweight Hands-Free Voice Activation Foreground Service:
  * - Only runs when user toggles "Hands-Free Voice Activation"
  * - Automatically pauses SpeechRecognizer when screen turns OFF (zero screen-off battery drain)
  * - Resumes when screen turns ON

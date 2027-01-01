@@ -41,6 +41,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SettingsApplications
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -52,6 +53,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -147,7 +150,7 @@ fun PermissionOnboardingChecklistScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Enable the permissions below so your local Voice AI & floating bubble work across all apps on 3 GB RAM.",
+                    "Permissions below are strictly opt-in so your local Voice AI & floating bubble work across all apps.",
                     style = MaterialTheme.typography.bodySmall,
                     color = WarmMutedText
                 )
@@ -404,6 +407,7 @@ fun VoiceSetupWizardScreen(
     state: LauncherUiState,
     viewModel: LauncherViewModel,
     onOpenPermissionsChecklist: () -> Unit,
+    onOpenLimits: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -471,7 +475,11 @@ fun VoiceSetupWizardScreen(
                     .border(1.dp, BronzePrimary.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
             ) {
                 Text(
-                    "Battery Saver active — Voice AI paused to protect Nokia 2.4 battery (auto-restores when Battery Saver turns off).",
+                    if (settings.voiceAllowOnDemandInBatterySaver) {
+                        "Battery Saver active — background wake listening paused to save power, while on-demand bubble taps stay active."
+                    } else {
+                        "Battery Saver active — Voice AI paused to extend battery life (auto-restores when Battery Saver turns off)."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = BronzePrimary,
                     modifier = Modifier.padding(12.dp)
@@ -688,11 +696,11 @@ fun VoiceSetupWizardScreen(
         }
 
         // Card 4: Activation Mode & Floating Bubble Options
-        WizardCard(title = "4. Activation Mode (3 GB RAM Optimized)") {
+        WizardCard(title = "4. Activation Mode & Response Behavior") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ActivationModeCard(
                     title = "Floating Bubble Only",
-                    subtitle = "Default · Zero idle battery & lowest RAM",
+                    subtitle = "Default · Minimal background overhead",
                     icon = Icons.Rounded.TouchApp,
                     selected = settings.voiceActivationMode != "hands_free",
                     onClick = { viewModel.setVoiceActivationMode("bubble") },
@@ -754,6 +762,18 @@ fun VoiceSetupWizardScreen(
                     Text("Finish Setup")
                 }
             }
+
+            if (onOpenLimits != null) {
+                OutlinedButton(
+                    onClick = onOpenLimits,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = BronzePrimary)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Voice AI Limits & Safeguards", color = BronzePrimary)
+                }
+            }
         }
 
         // Card 5: Offline Voice Command Cheat Sheet
@@ -768,6 +788,227 @@ fun VoiceSetupWizardScreen(
                     Text(heading, style = MaterialTheme.typography.labelLarge, color = BronzePrimary)
                     Text(cmds, style = MaterialTheme.typography.bodySmall, color = WarmMutedText)
                 }
+            }
+        }
+
+        Spacer(Modifier.height(20.dp))
+    }
+}
+
+@Composable
+fun VoiceLimitsSafeguardsScreen(
+    state: LauncherUiState,
+    viewModel: LauncherViewModel,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val settings = state.settings
+    val sessionCount by VoiceCommandEngine.sessionCommandCount.collectAsStateWithLifecycle()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(EspressoBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = CreamText)
+                }
+                Text(
+                    "Voice AI Limits & Safeguards",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = CreamText
+                )
+            }
+        }
+
+        // 1. Command & Chain Cap
+        WizardCard(title = "Command & Chain Cap") {
+            Text(
+                "Commands run offline by default with no hidden cloud quotas. Keep Unlimited or set an optional session cap.",
+                style = MaterialTheme.typography.bodySmall,
+                color = WarmMutedText
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Session Limit: ${if (settings.voiceCommandSessionCap == 0) "Unlimited" else "${settings.voiceCommandSessionCap} commands"}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = CreamText
+                )
+                Text(
+                    text = "Used: $sessionCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BronzePrimary
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Unlimited", 25 to "25 / session", 100 to "100 / session").forEach { (cap, label) ->
+                    FilterChip(
+                        selected = settings.voiceCommandSessionCap == cap,
+                        onClick = { viewModel.setVoiceCommandSessionCap(cap) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BronzeDeep,
+                            selectedLabelColor = BronzePrimary
+                        )
+                    )
+                }
+            }
+
+            Slider(
+                value = settings.voiceCommandSessionCap.toFloat(),
+                onValueChange = { viewModel.setVoiceCommandSessionCap(it.toInt()) },
+                valueRange = 0f..200f,
+                colors = SliderDefaults.colors(
+                    thumbColor = BronzePrimary,
+                    activeTrackColor = BronzePrimary,
+                    inactiveTrackColor = EspressoSurface
+                )
+            )
+
+            if (sessionCount > 0) {
+                OutlinedButton(
+                    onClick = {
+                        VoiceCommandEngine.resetSessionCommandCount()
+                        viewModel.showToast("Session command count reset")
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Reset Session Count ($sessionCount)", color = BronzePrimary)
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = "Chained Steps per Command: ${if (settings.voiceChainStepCap == 0) "Unlimited" else "${settings.voiceChainStepCap} steps"}",
+                style = MaterialTheme.typography.labelLarge,
+                color = CreamText
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Unlimited", 5 to "5 steps", 10 to "10 steps").forEach { (cap, label) ->
+                    FilterChip(
+                        selected = settings.voiceChainStepCap == cap,
+                        onClick = { viewModel.setVoiceChainStepCap(cap) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BronzeDeep,
+                            selectedLabelColor = BronzePrimary
+                        )
+                    )
+                }
+            }
+            Slider(
+                value = settings.voiceChainStepCap.toFloat(),
+                onValueChange = { viewModel.setVoiceChainStepCap(it.toInt()) },
+                valueRange = 0f..20f,
+                colors = SliderDefaults.colors(
+                    thumbColor = BronzePrimary,
+                    activeTrackColor = BronzePrimary,
+                    inactiveTrackColor = EspressoSurface
+                )
+            )
+        }
+
+        // 2. Auto-Send Countdown
+        WizardCard(title = "Auto-Send Countdown") {
+            WizardToggleRow(
+                title = "Confirm Before Sending Messages",
+                subtitle = "Optional safety check showing Cancel / Send Now before sending SMS or chat replies",
+                checked = settings.voiceConfirmBeforeSend,
+                onCheckedChange = { enabled ->
+                    viewModel.setVoiceConfirmBeforeSend(enabled)
+                    if (enabled && settings.voiceAutoSendSeconds == 0) {
+                        viewModel.setVoiceAutoSendSeconds(1)
+                    } else if (!enabled && settings.voiceAutoSendSeconds > 0) {
+                        viewModel.setVoiceAutoSendSeconds(0)
+                    }
+                }
+            )
+
+            val delayLabel = when (settings.voiceAutoSendSeconds) {
+                0 -> "Off / Instant"
+                else -> "${settings.voiceAutoSendSeconds}s Countdown"
+            }
+            Text(
+                "Send Delay: $delayLabel",
+                style = MaterialTheme.typography.labelLarge,
+                color = CreamText
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Off / Instant", 1 to "1s Safety", 3 to "3s Delay").forEach { (sec, label) ->
+                    FilterChip(
+                        selected = settings.voiceAutoSendSeconds == sec,
+                        onClick = { viewModel.setVoiceAutoSendSeconds(sec) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BronzeDeep,
+                            selectedLabelColor = BronzePrimary
+                        )
+                    )
+                }
+            }
+            Slider(
+                value = settings.voiceAutoSendSeconds.toFloat(),
+                onValueChange = { viewModel.setVoiceAutoSendSeconds(it.toInt()) },
+                valueRange = 0f..5f,
+                steps = 4,
+                colors = SliderDefaults.colors(
+                    thumbColor = BronzePrimary,
+                    activeTrackColor = BronzePrimary,
+                    inactiveTrackColor = EspressoSurface
+                )
+            )
+        }
+
+        // 3. Battery Saver Override
+        WizardCard(title = "Battery Saver Override") {
+            WizardToggleRow(
+                title = "Respect Battery Saver",
+                subtitle = "Pause continuous hands-free listening and heavy visual effects when Battery Saver is active",
+                checked = settings.respectBatterySaver,
+                onCheckedChange = { viewModel.setRespectBatterySaver(it) }
+            )
+            WizardToggleRow(
+                title = "Allow On-Demand Voice in Battery Saver",
+                subtitle = "Keep manual taps on the floating bubble active even while background wake listening is paused",
+                checked = settings.voiceAllowOnDemandInBatterySaver,
+                onCheckedChange = { viewModel.setVoiceAllowOnDemandInBatterySaver(it) }
+            )
+        }
+
+        // 4. Graceful Offline & Rate-Limit Fallbacks
+        WizardCard(title = "Offline Engine & Hosted Fallbacks") {
+            Text(
+                "Native Android SpeechRecognizer, TextToSpeech, and local intent parsing run primary commands offline. If any external AI endpoint hits a rate limit, quota, or offline state, commands fall back automatically to the local engine without blocking you.",
+                style = MaterialTheme.typography.bodySmall,
+                color = WarmMutedText
+            )
+            OutlinedButton(
+                onClick = {
+                    VoiceCommandEngine.testOfflineFallback(context, "turn on flashlight")
+                    viewModel.showToast("Tested automatic local fallback")
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Test Offline / Rate-Limit Fallback", color = BronzePrimary)
             }
         }
 

@@ -44,9 +44,9 @@ data class VoiceWizardState(
 )
 
 /**
- * Low-memory singleton coordinating Android's built-in SpeechRecognizer, lazy TextToSpeech,
- * compact espresso-brown feedback pill state, sequential multi-step chaining,
- * send confirmation countdown, and Guided Voice Setup tests.
+ * Local-first singleton coordinating Android's built-in SpeechRecognizer, lazy TextToSpeech,
+ * compact espresso-brown feedback pill state, configurable command/chain caps,
+ * instant or timed send confirmation, and graceful offline/rate-limit fallbacks.
  */
 object VoiceCommandEngine {
 
@@ -58,6 +58,9 @@ object VoiceCommandEngine {
 
     private val _wizardState = MutableStateFlow(VoiceWizardState())
     val wizardState: StateFlow<VoiceWizardState> = _wizardState.asStateFlow()
+
+    private val _sessionCommandCount = MutableStateFlow(0)
+    val sessionCommandCount: StateFlow<Int> = _sessionCommandCount.asStateFlow()
 
     private var activeRecognizer: SpeechRecognizer? = null
     private var wizardRecognizer: SpeechRecognizer? = null
@@ -73,6 +76,10 @@ object VoiceCommandEngine {
     fun refreshSpeechAvailability(context: Context) {
         val available = SpeechRecognizer.isRecognitionAvailable(context)
         _wizardState.value = _wizardState.value.copy(isSpeechEngineAvailable = available)
+    }
+
+    fun resetSessionCommandCount() {
+        _sessionCommandCount.value = 0
     }
 
     fun showTransientPill(heard: String, action: String, durationMs: Long = 2800L) {
@@ -107,7 +114,7 @@ object VoiceCommandEngine {
                 return@post
             }
             if (!SpeechRecognizer.isRecognitionAvailable(appCtx)) {
-                showTransientPill("Speech recognition unavailable", "Enable Google Speech Services in Android Settings")
+                showTransientPill("Speech recognition unavailable", "Offline parser ready — enable Android Speech Services for mic")
                 return@post
             }
 
@@ -161,13 +168,22 @@ object VoiceCommandEngine {
 
                 override fun onError(error: Int) {
                     destroyActiveRecognizer()
-                    val reason = when (error) {
-                        SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech heard"
-                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission needed"
-                        SpeechRecognizer.ERROR_AUDIO -> "Microphone busy"
-                        else -> "Try again"
+                    val (title, reason) = when (error) {
+                        SpeechRecognizer.ERROR_NO_MATCH,
+                        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Voice stopped" to "No speech heard — tap bubble to retry"
+                        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Permission needed" to "Microphone permission needed"
+                        SpeechRecognizer.ERROR_AUDIO -> "Microphone busy" to "Another app may be using the mic"
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                        SpeechRecognizer.ERROR_SERVER ->
+                            "Speech service offline" to "Local offline command engine stays ready"
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                        11, // ERROR_SERVER_DISCONNECTED
+                        13  // ERROR_TOO_MANY_REQUESTS
+                        -> "Speech engine busy or rate-limited" to "Fell back cleanly — tap bubble to retry"
+                        else -> "Voice stopped" to "Tap the bubble to try again"
                     }
-                    showTransientPill("Voice stopped", reason)
+                    showTransientPill(title, reason, durationMs = 3000L)
                     VoiceActivationService.resumeAfterCommandSession(appCtx)
                 }
 
@@ -190,91 +206,184 @@ object VoiceCommandEngine {
         }
     }
 
-    fun executeSpokenCommand(context: Context, heard: String) {
+    /**
+     * Runs an optional external/hosted AI call and gracefully falls back to the local offline
+     * VoiceCommandParser whenever the hosted service fails, times out, or hits a rate limit/quota.
+     */
+    fun executeWithHostedFallback(
+        context: Context,
+        heard: String,
+        hostedCall: (suspend (String) -> VoiceCommandResult?)? = null
+    ) {
         val appCtx = context.applicationContext
-        val mgr = controlPanelManager ?: ControlPanelManager(appCtx).also { controlPanelManager = it }
-
+        if (hostedCall == null) {
+            executeSpokenCommand(
+                context = appCtx,
+                heard = heard,
+                statusPrefix = "Hosted AI unavailable — ran on local parser: "
+            )
+            return
+        }
         executionJob?.cancel()
         cancelPendingConfirmation()
-
         executionJob = engineScope.launch {
-            val prefs = runCatching {
-                LauncherPreferencesStore(appCtx).settingsFlow.first()
+            cancelPillDismiss()
+            _overlayState.value = VoiceOverlayUiState(
+                isListening = false,
+                isPillVisible = true,
+                heardLine = "Processing: \"$heard\"",
+                actionLine = "Checking response...",
+                showSendConfirmation = false
+            )
+            val hostedResult = runCatching {
+                withTimeoutOrNull(6500L) { hostedCall(heard) }
             }.getOrNull()
-            val speakEnabled = prefs?.voiceSpeakResponses ?: true
-            val confirmBeforeSend = prefs?.voiceConfirmBeforeSend ?: true
 
-            val steps = VoiceCommandParser.splitChainedCommands(heard)
-            if (steps.isEmpty()) {
-                showTransientPill("Didn't catch anything", "Tap the bubble to try again")
-                return@launch
-            }
-
-            var finalResult = VoiceCommandResult(false, "Nothing executed")
-            val multiStep = steps.size > 1
-
-            for ((idx, step) in steps.withIndex()) {
-                val prefix = if (multiStep) "Step ${idx + 1}/${steps.size}: " else ""
-                cancelPillDismiss()
+            if (hostedResult != null) {
+                _sessionCommandCount.value = _sessionCommandCount.value + 1
                 _overlayState.value = VoiceOverlayUiState(
                     isListening = false,
                     isPillVisible = true,
                     heardLine = "Heard: \"$heard\"",
-                    actionLine = if (multiStep) "Step ${idx + 1}/${steps.size}: Running \"$step\"..." else "Running \"$step\"...",
+                    actionLine = hostedResult.summary,
                     showSendConfirmation = false
                 )
-
-                finalResult = VoiceCommandParser.executeSingleStep(
-                    context = appCtx,
-                    rawStep = step,
-                    controlPanelManager = mgr,
-                    stepLabelPrefix = prefix,
-                    pendingNumberChoice = pendingNumberChoice,
-                    onSetPendingNumberChoice = { pendingNumberChoice = it },
-                    awaitSendConfirmation = { title, detail ->
-                        awaitSendConfirmationCountdown(
-                            enabled = confirmBeforeSend,
-                            title = title,
-                            detail = detail
-                        )
-                    }
-                )
-
-                _overlayState.value = VoiceOverlayUiState(
-                    isListening = false,
-                    isPillVisible = true,
-                    heardLine = "Heard: \"$heard\"",
-                    actionLine = finalResult.summary,
-                    showSendConfirmation = false
-                )
-
-                if (!finalResult.ok) break
-                if (idx < steps.lastIndex) {
-                    delay(800L)
+                schedulePillDismiss(3200L)
+                val prefs = runCatching { LauncherPreferencesStore(appCtx).settingsFlow.first() }.getOrNull()
+                if (!hostedResult.spokenReply.isNullOrBlank() && (prefs?.voiceSpeakResponses != false)) {
+                    speakShort(appCtx, hostedResult.spokenReply)
                 }
-            }
-
-            schedulePillDismiss(if (pendingNumberChoice != null) 6000L else 3200L)
-
-            val reply = finalResult.spokenReply
-            if (!reply.isNullOrBlank() && (speakEnabled || heard.lowercase().contains("notification") || pendingNumberChoice != null)) {
-                speakShort(appCtx, reply)
-            }
-
-            // If waiting for multi-number choice ("Home or Work?"), re-open listening briefly
-            if (pendingNumberChoice != null) {
-                delay(1800L)
-                startListening(appCtx, "Say 1, 2, Home, Work, or Mobile...")
+            } else {
+                executeSpokenCommandInternal(
+                    appCtx = appCtx,
+                    heard = heard,
+                    statusPrefix = "Rate limit/offline — ran locally: "
+                )
             }
         }
     }
 
+    fun testOfflineFallback(context: Context, sampleCommand: String = "turn on flashlight") {
+        executeWithHostedFallback(
+            context = context,
+            heard = sampleCommand,
+            hostedCall = { throw IllegalStateException("HTTP 429 rate limit / offline") }
+        )
+    }
+
+    fun executeSpokenCommand(context: Context, heard: String, statusPrefix: String = "") {
+        val appCtx = context.applicationContext
+        executionJob?.cancel()
+        cancelPendingConfirmation()
+        executionJob = engineScope.launch {
+            executeSpokenCommandInternal(appCtx, heard, statusPrefix)
+        }
+    }
+
+    private suspend fun executeSpokenCommandInternal(
+        appCtx: Context,
+        heard: String,
+        statusPrefix: String = ""
+    ) {
+        val mgr = controlPanelManager ?: ControlPanelManager(appCtx).also { controlPanelManager = it }
+        val prefs = runCatching {
+            LauncherPreferencesStore(appCtx).settingsFlow.first()
+        }.getOrNull()
+
+        val commandCap = (prefs?.voiceCommandSessionCap ?: 0).coerceAtLeast(0)
+        if (commandCap > 0 && _sessionCommandCount.value >= commandCap) {
+            showTransientPill(
+                heard = "Session command limit ($commandCap) reached",
+                action = "Increase limit or pick Unlimited in Settings → Voice AI Limits",
+                durationMs = 3600L
+            )
+            return
+        }
+
+        val speakEnabled = prefs?.voiceSpeakResponses ?: true
+        val confirmBeforeSend = prefs?.voiceConfirmBeforeSend ?: false
+        val autoSendSeconds = (prefs?.voiceAutoSendSeconds ?: 0).coerceIn(0, 5)
+        val effectiveConfirmSeconds = when {
+            autoSendSeconds > 0 -> autoSendSeconds
+            confirmBeforeSend -> 3
+            else -> 0
+        }
+        val chainCap = (prefs?.voiceChainStepCap ?: 0).coerceAtLeast(0)
+
+        val allSteps = VoiceCommandParser.splitChainedCommands(heard)
+        if (allSteps.isEmpty()) {
+            showTransientPill("Didn't catch anything", "Tap the bubble to try again")
+            return
+        }
+
+        _sessionCommandCount.value = _sessionCommandCount.value + 1
+        val steps = if (chainCap > 0 && allSteps.size > chainCap) allSteps.take(chainCap) else allSteps
+        val trimmedNotice = if (chainCap > 0 && allSteps.size > chainCap) " (capped to $chainCap steps)" else ""
+
+        var finalResult = VoiceCommandResult(false, "Nothing executed")
+        val multiStep = steps.size > 1
+
+        for ((idx, step) in steps.withIndex()) {
+            val prefix = if (multiStep) "Step ${idx + 1}/${steps.size}: " else ""
+            cancelPillDismiss()
+            _overlayState.value = VoiceOverlayUiState(
+                isListening = false,
+                isPillVisible = true,
+                heardLine = "Heard: \"$heard\"",
+                actionLine = statusPrefix + if (multiStep) "Step ${idx + 1}/${steps.size}: Running \"$step\"..." else "Running \"$step\"...",
+                showSendConfirmation = false
+            )
+
+            finalResult = VoiceCommandParser.executeSingleStep(
+                context = appCtx,
+                rawStep = step,
+                controlPanelManager = mgr,
+                stepLabelPrefix = prefix,
+                pendingNumberChoice = pendingNumberChoice,
+                onSetPendingNumberChoice = { pendingNumberChoice = it },
+                awaitSendConfirmation = { title, detail ->
+                    awaitSendConfirmationCountdown(
+                        delaySeconds = effectiveConfirmSeconds,
+                        title = title,
+                        detail = detail
+                    )
+                }
+            )
+
+            _overlayState.value = VoiceOverlayUiState(
+                isListening = false,
+                isPillVisible = true,
+                heardLine = "Heard: \"$heard\"",
+                actionLine = "$statusPrefix${finalResult.summary}$trimmedNotice",
+                showSendConfirmation = false
+            )
+
+            if (!finalResult.ok) break
+            if (idx < steps.lastIndex) {
+                delay(650L)
+            }
+        }
+
+        schedulePillDismiss(if (pendingNumberChoice != null) 6000L else 3200L)
+
+        val reply = finalResult.spokenReply
+        if (!reply.isNullOrBlank() && (speakEnabled || heard.lowercase().contains("notification") || pendingNumberChoice != null)) {
+            speakShort(appCtx, reply)
+        }
+
+        // If waiting for multi-number choice ("Home or Work?"), re-open listening briefly
+        if (pendingNumberChoice != null) {
+            delay(1800L)
+            startListening(appCtx, "Say 1, 2, Home, Work, or Mobile...")
+        }
+    }
+
     private suspend fun awaitSendConfirmationCountdown(
-        enabled: Boolean,
+        delaySeconds: Int,
         title: String,
         detail: String
     ): Boolean {
-        if (!enabled) return true
+        if (delaySeconds <= 0) return true
         val deferred = CompletableDeferred<Boolean>()
         pendingSendConfirmation = deferred
         cancelPillDismiss()
@@ -282,10 +391,10 @@ object VoiceCommandEngine {
             isListening = false,
             isPillVisible = true,
             heardLine = title,
-            actionLine = "$detail · Sending in 3s...",
+            actionLine = "$detail · Sending in ${delaySeconds}s...",
             showSendConfirmation = true
         )
-        val userDecision = withTimeoutOrNull(2800L) {
+        val userDecision = withTimeoutOrNull(delaySeconds * 1000L) {
             deferred.await()
         }
         pendingSendConfirmation = null

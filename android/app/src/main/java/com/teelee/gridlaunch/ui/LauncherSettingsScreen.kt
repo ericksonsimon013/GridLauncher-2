@@ -1,6 +1,8 @@
 package com.teelee.gridlaunch.ui
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -53,11 +55,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.teelee.gridlaunch.BuildConfig
 import com.teelee.gridlaunch.os.LauncherPermissionsManager
 import com.teelee.gridlaunch.os.WallpaperCatalog
 import com.teelee.gridlaunch.os.WallpaperTarget
@@ -85,6 +91,7 @@ fun LauncherSettingsScreen(
 ) {
     val tokens = LocalGridLaunchTokens.current
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val settings = state.settings
 
     var activeTab by rememberSaveable { mutableStateOf(SettingsTab.OVERVIEW) }
@@ -281,21 +288,21 @@ fun LauncherSettingsScreen(
                         }
                     }
 
-                    SettingsCard(title = "Quick Device Profile") {
+                    SettingsCard(title = "Visual & Battery Profile") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             PerformanceProfileOption(
-                                title = "Low-End Device",
-                                subtitle = "Nokia 2.4 / 3 GB RAM · Fast",
+                                title = "Battery-Light",
+                                subtitle = "Fast response · Minimal blur",
                                 icon = Icons.Rounded.Bolt,
                                 selected = settings.lowEndPerformanceMode,
                                 onClick = { viewModel.setPerformanceProfile(lowEnd = true) },
                                 modifier = Modifier.weight(1f)
                             )
                             PerformanceProfileOption(
-                                title = "High-End Device",
+                                title = "Rich Effects",
                                 subtitle = "Full glass & smooth motion",
                                 icon = Icons.Rounded.Speed,
                                 selected = !settings.lowEndPerformanceMode,
@@ -858,12 +865,27 @@ fun LauncherSettingsScreen(
                         )
                         SettingsToggleRow(
                             title = "Confirm Before Sending Messages",
-                            subtitle = "Show 3s Cancel / Send Now pill before sending in chats",
+                            subtitle = "Show Cancel / Send Now countdown before sending chats",
                             checked = settings.voiceConfirmBeforeSend,
                             onCheckedChange = { viewModel.setVoiceConfirmBeforeSend(it) }
                         )
+                        SettingsToggleRow(
+                            title = "Allow On-Demand Voice in Battery Saver",
+                            subtitle = "Keep manual bubble taps active when background listening pauses",
+                            checked = settings.voiceAllowOnDemandInBatterySaver,
+                            onCheckedChange = { viewModel.setVoiceAllowOnDemandInBatterySaver(it) }
+                        )
 
+                        val capLabel = if (settings.voiceCommandSessionCap == 0) "Unlimited" else "${settings.voiceCommandSessionCap}/session"
+                        val sendLabel = if (settings.voiceAutoSendSeconds > 0) "${settings.voiceAutoSendSeconds}s delay" else if (settings.voiceConfirmBeforeSend) "3s confirm" else "Instant send"
                         Button(
+                            onClick = { viewModel.openVoiceLimitsScreen() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Voice AI Limits & Safeguards ($capLabel · $sendLabel)")
+                        }
+
+                        OutlinedButton(
                             onClick = { viewModel.openVoiceSetupWizard() },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -938,7 +960,7 @@ fun LauncherSettingsScreen(
                 SettingsTab.SYSTEM -> {
                     ExpandableSettingsCard(
                         title = "Performance & Motion",
-                        summary = "${if (settings.lowEndPerformanceMode) "Low-End" else "High-End"} · Animations: ${settings.animationSpeed}",
+                        summary = "${if (settings.lowEndPerformanceMode) "Battery-Light" else "Rich Effects"} · Animations: ${settings.animationSpeed}",
                         initiallyExpanded = true
                     ) {
                         Row(
@@ -946,15 +968,15 @@ fun LauncherSettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             PerformanceProfileOption(
-                                title = "Low-End Device",
-                                subtitle = "Nokia 2.4 / 3 GB RAM · Zero blur",
+                                title = "Battery-Light",
+                                subtitle = "Zero blur · Rapid response",
                                 icon = Icons.Rounded.Bolt,
                                 selected = settings.lowEndPerformanceMode,
                                 onClick = { viewModel.setPerformanceProfile(lowEnd = true) },
                                 modifier = Modifier.weight(1f)
                             )
                             PerformanceProfileOption(
-                                title = "High-End Device",
+                                title = "Rich Effects",
                                 subtitle = "Full glass effects & springs",
                                 icon = Icons.Rounded.Speed,
                                 selected = !settings.lowEndPerformanceMode,
@@ -966,7 +988,7 @@ fun LauncherSettingsScreen(
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             SettingsToggleRow(
                                 title = "Realtime Blur / Glass Effects",
-                                subtitle = "Android 12+ translucent surfaces (High-End recommended)",
+                                subtitle = "Android 12+ translucent surfaces (Rich Effects mode)",
                                 checked = settings.useRealtimeBlur,
                                 onCheckedChange = { viewModel.setRealtimeBlur(it) }
                             )
@@ -1014,10 +1036,22 @@ fun LauncherSettingsScreen(
                     }
 
                     ExpandableSettingsCard(
-                        title = "System Permissions & About",
-                        summary = "${if (state.isDefaultLauncher) "Default Home active" else "Not default Home"} · Teelee Interactives",
-                        initiallyExpanded = true
+                        title = "System Permissions & Disclosures",
+                        summary = "${if (state.isDefaultLauncher) "Default Home active" else "Not default Home"} · Strictly opt-in",
+                        initiallyExpanded = false
                     ) {
+                        Text(
+                            "Every sensitive Android permission in GridLaunch is strictly opt-in and runs locally without cloud telemetry:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.secondaryTextColor
+                        )
+                        Text(
+                            "• AccessibilityService: Floating Voice AI bubble, screen button clicking/scrolling, and optional double-tap lock/screenshot.\n" +
+                                "• CALL_PHONE & READ_CONTACTS: Voice dialing and looking up contact numbers/SMS recipients locally.\n" +
+                                "• NotificationListenerService: Notification Panel feed, app icon badges, and voice notification readout (with OTP redaction).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.onScrimColor
+                        )
                         OutlinedButton(onClick = onRequestDefaultHome, modifier = Modifier.fillMaxWidth()) {
                             Text(
                                 if (state.isDefaultLauncher) "Default Home App (GridLaunch Active)"
@@ -1028,10 +1062,83 @@ fun LauncherSettingsScreen(
                             Text("Notification Listener Access")
                         }
                         OutlinedButton(onClick = { LauncherPermissionsManager.openAccessibilitySettings(context) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Accessibility Double-Tap Lock Service")
+                            Text("Accessibility & Voice Bubble Service")
                         }
-                        OutlinedButton(onClick = { viewModel.setOverlay(ActiveOverlay.ABOUT) }, modifier = Modifier.fillMaxWidth()) {
-                            Text("About GridLaunch · Teelee Interactives")
+                    }
+
+                    ExpandableSettingsCard(
+                        title = "About & Release Info",
+                        summary = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) · Teelee Interactives",
+                        initiallyExpanded = true
+                    ) {
+                        Text(
+                            "GridLaunch v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = tokens.onScrimColor
+                        )
+                        Text(
+                            "Published by Teelee Interactives · Local-first, ad-free, zero telemetry.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.secondaryTextColor
+                        )
+
+                        val sha = BuildConfig.APK_SHA256.trim()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(tokens.drawerBackgroundColor)
+                                .border(1.dp, tokens.borderColor, RoundedCornerShape(12.dp))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("APK SHA-256 Checksum", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            if (sha.isNotBlank()) {
+                                Text(
+                                    sha,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = tokens.onScrimColor
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(sha))
+                                        viewModel.showToast("SHA-256 copied to clipboard")
+                                    }
+                                ) {
+                                    Text("Copy Checksum")
+                                }
+                            } else {
+                                Text(
+                                    "Embedded during signed website release builds. Verify against the SHA-256 listed on the download page.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.secondaryTextColor
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    val url = BuildConfig.OFFICIAL_WEBSITE_URL
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }.onFailure {
+                                        clipboard.setText(AnnotatedString(url))
+                                        viewModel.showToast("No browser found — website link copied")
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Download / Changelog")
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.setOverlay(ActiveOverlay.ABOUT) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Full About & Privacy")
+                            }
                         }
                     }
                 }

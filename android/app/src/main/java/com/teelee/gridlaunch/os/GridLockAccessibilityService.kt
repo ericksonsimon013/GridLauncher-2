@@ -78,6 +78,7 @@ class GridLockAccessibilityService : AccessibilityService() {
     private var bubbleYFraction: Float = 0.44f
     private var batterySaverPaused: Boolean = false
     private var hideDuringBatterySaver: Boolean = false
+    private var allowOnDemandInBatterySaver: Boolean = true
     private var isListeningNow: Boolean = false
     private var isIdleFaded: Boolean = false
 
@@ -112,6 +113,7 @@ class GridLockAccessibilityService : AccessibilityService() {
                 bubbleEdge = prefs.voiceBubbleEdge
                 bubbleYFraction = prefs.voiceBubbleYFraction
                 hideDuringBatterySaver = prefs.hideBubbleInBatterySaver
+                allowOnDemandInBatterySaver = prefs.voiceAllowOnDemandInBatterySaver
                 batterySaverPaused = powerSaveOn && prefs.respectBatterySaver
 
                 val shouldShow = bubblePrefEnabled && !sessionHidden && !(batterySaverPaused && hideDuringBatterySaver)
@@ -455,7 +457,7 @@ class GridLockAccessibilityService : AccessibilityService() {
 
     private fun updateBubbleListeningStyle(listening: Boolean) {
         val bg = bubbleBgDrawable ?: return
-        if (listening && !batterySaverPaused) {
+        if (listening && (!batterySaverPaused || allowOnDemandInBatterySaver)) {
             bg.setColor(0xF0382419.toInt())
             bg.setStroke(dp(2.2f).coerceAtLeast(2), 0xFF34D399.toInt())
         } else {
@@ -465,6 +467,13 @@ class GridLockAccessibilityService : AccessibilityService() {
     }
 
     private fun onBubbleTapped() {
+        if (batterySaverPaused && !allowOnDemandInBatterySaver) {
+            VoiceCommandEngine.showTransientPill(
+                heard = "Battery Saver active",
+                action = "Enable \"Allow On-Demand Voice in Battery Saver\" in Voice AI Limits"
+            )
+            return
+        }
         if (!LauncherPermissionsManager.hasRecordAudioPermission(this)) {
             VoiceCommandEngine.showTransientPill(
                 heard = "Microphone permission needed",
@@ -806,7 +815,7 @@ class GridLockAccessibilityService : AccessibilityService() {
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
             var visited = 0
-            while (queue.isNotEmpty() && visited < 240) {
+            while (queue.isNotEmpty() && visited < 2500) {
                 val node = queue.removeFirst()
                 visited++
                 if (node.isVisibleToUser && node.isScrollable) {
@@ -849,7 +858,7 @@ class GridLockAccessibilityService : AccessibilityService() {
             val queue = ArrayDeque<AccessibilityNodeInfo>()
             queue.add(root)
             var visited = 0
-            while (queue.isNotEmpty() && visited < 240) {
+            while (queue.isNotEmpty() && visited < 2500) {
                 val node = queue.removeFirst()
                 visited++
                 if (node.isVisibleToUser && node.isEditable) {
@@ -888,7 +897,7 @@ class GridLockAccessibilityService : AccessibilityService() {
                 val queue = ArrayDeque<AccessibilityNodeInfo>()
                 queue.add(root)
                 var visited = 0
-                while (queue.isNotEmpty() && visited < 300) {
+                while (queue.isNotEmpty() && visited < 2500) {
                     val node = queue.removeFirst()
                     visited++
                     if (node.isVisibleToUser) {

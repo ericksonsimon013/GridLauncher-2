@@ -137,6 +137,7 @@ import com.teelee.gridlaunch.ui.PermissionOnboardingChecklistScreen
 import com.teelee.gridlaunch.ui.SplitPanelOverlay
 import com.teelee.gridlaunch.ui.SplitPanelTarget
 import com.teelee.gridlaunch.ui.VoiceFeedbackPillBanner
+import com.teelee.gridlaunch.ui.VoiceLimitsSafeguardsScreen
 import com.teelee.gridlaunch.ui.VoiceSetupWizardScreen
 import com.teelee.gridlaunch.ui.homeBlankSpaceGestures
 import com.teelee.gridlaunch.viewmodel.ActiveOverlay
@@ -251,6 +252,11 @@ class MainActivity : FragmentActivity() {
             "voice_onboarding" -> {
                 intent.removeExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE)
                 vm.openVoiceOnboardingChecklist()
+                return
+            }
+            "voice_limits" -> {
+                intent.removeExtra(GridLockAccessibilityService.EXTRA_VOICE_ROUTE)
+                vm.openVoiceLimitsScreen()
                 return
             }
         }
@@ -486,6 +492,12 @@ private fun GridLaunchRoot(
                 state = state,
                 viewModel = viewModel,
                 onOpenPermissionsChecklist = { viewModel.openVoiceOnboardingChecklist() },
+                onOpenLimits = { viewModel.openVoiceLimitsScreen() },
+                onBack = { viewModel.setOverlay(ActiveOverlay.SETTINGS) }
+            )
+            ActiveOverlay.VOICE_LIMITS -> VoiceLimitsSafeguardsScreen(
+                state = state,
+                viewModel = viewModel,
                 onBack = { viewModel.setOverlay(ActiveOverlay.SETTINGS) }
             )
             ActiveOverlay.NONE -> Unit
@@ -1023,7 +1035,7 @@ private fun HomeScreenContent(
                         )
                         Column {
                             Text(
-                                if (state.settings.lowEndPerformanceMode) "Low-End Profile Active" else "High-End Profile Active",
+                                if (state.settings.lowEndPerformanceMode) "Battery-Light Mode" else "Rich Effects Mode",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = tokens.onScrimColor
                             )

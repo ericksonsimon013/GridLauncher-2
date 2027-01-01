@@ -80,7 +80,11 @@ data class PersistedLauncherSettings(
     val voiceBubbleAutoFade: Boolean = true,
     val voiceBubbleEdge: String = "right",
     val voiceBubbleYFraction: Float = 0.44f,
-    val voiceConfirmBeforeSend: Boolean = true,
+    val voiceConfirmBeforeSend: Boolean = false,
+    val voiceCommandSessionCap: Int = 0, // 0 = Unlimited
+    val voiceChainStepCap: Int = 0, // 0 = Unlimited
+    val voiceAutoSendSeconds: Int = 0, // 0 = Instant, 1 = 1s, 3 = 3s
+    val voiceAllowOnDemandInBatterySaver: Boolean = true,
     val hasCompletedFirstIconLaunch: Boolean = false,
     val lastSyncedSystemWallpaperPreset: String = "",
     val frozenPackages: Set<String> = emptySet(),
@@ -149,6 +153,10 @@ class LauncherPreferencesStore(private val context: Context) {
         val VOICE_BUBBLE_EDGE = stringPreferencesKey("voice_bubble_edge")
         val VOICE_BUBBLE_Y_FRACTION = floatPreferencesKey("voice_bubble_y_fraction")
         val VOICE_CONFIRM_BEFORE_SEND = booleanPreferencesKey("voice_confirm_before_send")
+        val VOICE_COMMAND_SESSION_CAP = intPreferencesKey("voice_command_session_cap")
+        val VOICE_CHAIN_STEP_CAP = intPreferencesKey("voice_chain_step_cap")
+        val VOICE_AUTO_SEND_SECONDS = intPreferencesKey("voice_auto_send_seconds")
+        val VOICE_ALLOW_ONDEMAND_BATTERY_SAVER = booleanPreferencesKey("voice_allow_ondemand_battery_saver")
         val FIRST_ICON_LAUNCH_DONE = booleanPreferencesKey("first_icon_launch_done")
         val LAST_SYNCED_SYSTEM_WALLPAPER = stringPreferencesKey("last_synced_system_wallpaper")
         val FROZEN_PACKAGES = stringSetPreferencesKey("frozen_packages")
@@ -216,7 +224,11 @@ class LauncherPreferencesStore(private val context: Context) {
             voiceBubbleAutoFade = p[Keys.VOICE_BUBBLE_AUTO_FADE] ?: true,
             voiceBubbleEdge = p[Keys.VOICE_BUBBLE_EDGE] ?: "right",
             voiceBubbleYFraction = (p[Keys.VOICE_BUBBLE_Y_FRACTION] ?: 0.44f).coerceIn(0.08f, 0.85f),
-            voiceConfirmBeforeSend = p[Keys.VOICE_CONFIRM_BEFORE_SEND] ?: true,
+            voiceConfirmBeforeSend = p[Keys.VOICE_CONFIRM_BEFORE_SEND] ?: false,
+            voiceCommandSessionCap = (p[Keys.VOICE_COMMAND_SESSION_CAP] ?: 0).coerceAtLeast(0),
+            voiceChainStepCap = (p[Keys.VOICE_CHAIN_STEP_CAP] ?: 0).coerceAtLeast(0),
+            voiceAutoSendSeconds = (p[Keys.VOICE_AUTO_SEND_SECONDS] ?: 0).coerceIn(0, 5),
+            voiceAllowOnDemandInBatterySaver = p[Keys.VOICE_ALLOW_ONDEMAND_BATTERY_SAVER] ?: true,
             hasCompletedFirstIconLaunch = p[Keys.FIRST_ICON_LAUNCH_DONE] ?: false,
             lastSyncedSystemWallpaperPreset = p[Keys.LAST_SYNCED_SYSTEM_WALLPAPER] ?: "",
             frozenPackages = p[Keys.FROZEN_PACKAGES] ?: emptySet(),
@@ -437,7 +449,19 @@ class LauncherPreferencesStore(private val context: Context) {
                 prefs[Keys.VOICE_BUBBLE_AUTO_FADE] = config.optBoolean("voiceBubbleAutoFade", true)
             }
             if (config.has("voiceConfirmBeforeSend")) {
-                prefs[Keys.VOICE_CONFIRM_BEFORE_SEND] = config.optBoolean("voiceConfirmBeforeSend", true)
+                prefs[Keys.VOICE_CONFIRM_BEFORE_SEND] = config.optBoolean("voiceConfirmBeforeSend", false)
+            }
+            if (config.has("voiceCommandSessionCap")) {
+                prefs[Keys.VOICE_COMMAND_SESSION_CAP] = config.optInt("voiceCommandSessionCap", 0).coerceAtLeast(0)
+            }
+            if (config.has("voiceChainStepCap")) {
+                prefs[Keys.VOICE_CHAIN_STEP_CAP] = config.optInt("voiceChainStepCap", 0).coerceAtLeast(0)
+            }
+            if (config.has("voiceAutoSendSeconds")) {
+                prefs[Keys.VOICE_AUTO_SEND_SECONDS] = config.optInt("voiceAutoSendSeconds", 0).coerceIn(0, 5)
+            }
+            if (config.has("voiceAllowOnDemandInBatterySaver")) {
+                prefs[Keys.VOICE_ALLOW_ONDEMAND_BATTERY_SAVER] = config.optBoolean("voiceAllowOnDemandInBatterySaver", true)
             }
             if (config.has("iconPaddingPx")) {
                 prefs[Keys.ICON_PADDING] = config.optInt("iconPaddingPx", 10).coerceIn(2, 20)
@@ -548,6 +572,22 @@ class LauncherPreferencesStore(private val context: Context) {
 
     suspend fun setVoiceConfirmBeforeSend(enabled: Boolean) {
         context.gridLaunchStore.edit { it[Keys.VOICE_CONFIRM_BEFORE_SEND] = enabled }
+    }
+
+    suspend fun setVoiceCommandSessionCap(cap: Int) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_COMMAND_SESSION_CAP] = cap.coerceAtLeast(0) }
+    }
+
+    suspend fun setVoiceChainStepCap(cap: Int) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_CHAIN_STEP_CAP] = cap.coerceAtLeast(0) }
+    }
+
+    suspend fun setVoiceAutoSendSeconds(seconds: Int) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_AUTO_SEND_SECONDS] = seconds.coerceIn(0, 5) }
+    }
+
+    suspend fun setVoiceAllowOnDemandInBatterySaver(allow: Boolean) {
+        context.gridLaunchStore.edit { it[Keys.VOICE_ALLOW_ONDEMAND_BATTERY_SAVER] = allow }
     }
 
     suspend fun markFirstIconLaunchCompleted(completed: Boolean = true) {

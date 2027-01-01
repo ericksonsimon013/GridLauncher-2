@@ -25,8 +25,8 @@ data class PendingNumberChoice(
 )
 
 /**
- * Ultra-lightweight local voice command parser & async step executor for Nokia 2.4 (3 GB RAM).
- * Zero cloud calls, zero heavy on-device LLM weights.
+ * Local-first offline voice command parser & async multi-step executor.
+ * Works seamlessly offline via Android SpeechRecognizer + TextToSpeech.
  */
 object VoiceCommandParser {
 
@@ -438,7 +438,7 @@ object VoiceCommandParser {
                 }
 
                 val appMatch = findBestInstalledApp(context, target)
-                if (appMatch != null && (appMatch.third <= 18 || !looksLikeUiSection)) {
+                if (appMatch != null && (appMatch.third <= 34 || !looksLikeUiSection)) {
                     return launchMatchedComponent(context, appMatch.first, appMatch.second, stepLabelPrefix)
                 }
 
@@ -453,7 +453,7 @@ object VoiceCommandParser {
 
         // Fallback: direct app name (e.g. "Calculator", "WhatsApp") or direct screen click
         val directApp = findBestInstalledApp(context, norm)
-        if (directApp != null && directApp.third <= 18) {
+        if (directApp != null && directApp.third <= 34) {
             return launchMatchedComponent(context, directApp.first, directApp.second, stepLabelPrefix)
         }
         if (GridLockAccessibilityService.isEnabled() &&
@@ -940,7 +940,7 @@ object VoiceCommandParser {
         if (!GridNotificationListener.isEnabled(context)) {
             return VoiceCommandResult(false, "Enable Notification Access in Checklist")
         }
-        val items = GridNotificationListener.notifications.value.take(3)
+        val items = GridNotificationListener.notifications.value.take(15)
         if (items.isEmpty()) {
             return VoiceCommandResult(true, "No active notifications", "You have no new notifications.")
         }
@@ -948,7 +948,7 @@ object VoiceCommandParser {
             if (item.isRedactedOtp) {
                 "${item.appLabel}: verification message with hidden code"
             } else {
-                val msg = item.body.take(80)
+                val msg = item.body.take(180)
                 if (msg.isNotBlank()) "${item.appLabel}, ${item.title}: $msg" else "${item.appLabel}, ${item.title}"
             }
         }

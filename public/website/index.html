@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GridLaunch — Private Android Launcher by Teelee Interactives</title>
+  <meta
+    name="description"
+    content="GridLaunch is a fast, ad-free Android launcher with local-first Voice AI, split notification and control panels, an App Freezer, and a private Hidden Vault."
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Header (3-zone navigation) -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand">GridLaunch</a>
+
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="#voice">Voice AI</a>
+        <a href="#permissions">Permissions</a>
+        <a href="#changelog">Changelog</a>
+      </nav>
+
+      <a href="#download" class="btn btn-primary btn-header">Download APK</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="meta-line">
+            <span>Teelee Interactives</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span class="mono">Version 2.4.0</span>
+            <span class="meta-sep" aria-hidden="true">·</span>
+            <span>Android 10–15</span>
+          </div>
+
+          <h1>A focused home screen built for control and privacy.</h1>
+
+          <p class="hero-lead">
+            GridLaunch combines a responsive app grid, offline-first Voice AI automation,
+            split pull-down notification and control panels, an App Freezer, and a
+            PIN-protected Hidden Vault with zero ads or trackers.
+          </p>
+
+          <div class="hero-actions">
+            <a href="#download" class="btn btn-primary">Download GridLaunch APK</a>
+            <a href="#features" class="btn btn-secondary">Explore Features</a>
+          </div>
+
+          <p class="hero-footnote">
+            Direct signed release · Local-only storage · Strictly opt-in permissions
+          </p>
+        </div>
+
+        <aside class="hero-card" aria-label="Release summary">
+          <div class="app-lockup">
+            <div class="app-icon-frame">
+              <!-- Official GridLaunch Icon -->
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-label="GridLaunch app icon">
+                <rect x="0" y="0" width="108" height="108" fill="#141518" />
+                <rect x="30" y="30" width="20" height="20" fill="#D8B48A" />
+                <rect x="58" y="30" width="20" height="20" fill="#F4F4F5" />
+                <rect x="30" y="58" width="20" height="20" fill="#F4F4F5" />
+                <rect x="58" y="58" width="20" height="20" fill="#D8B48A" />
+              </svg>
+            </div>
+            <div>
+              <h2>GridLaunch</h2>
+              <p>Android Home Launcher</p>
+            </div>
+          </div>
+
+          <dl class="spec-list">
+            <div class="spec-item">
+              <dt>Latest Release</dt>
+              <dd class="mono">v2.4.0</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Android Support</dt>
+              <dd class="mono">API 29–35</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Voice Command Caps</dt>
+              <dd>Unlimited</dd>
+            </div>
+            <div class="spec-item">
+              <dt>Ads &amp; Trackers</dt>
+              <dd>None</dd>
+            </div>
+          </dl>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Built to stay fast and out of your way.</h2>
+          <p>
+            Every feature inside GridLaunch runs locally on your phone with clear controls
+            organized inside calm, tabbed settings.
+          </p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="feature-card wide">
+            <span class="feature-index">01</span>
+            <h3>Local-First Voice AI &amp; Screen Automation</h3>
+            <p>
+              Trigger apps, place calls, send WhatsApp or SMS messages, adjust brightness and
+              volume, read notifications aloud, or chain multiple commands together from a
+              draggable floating bubble. Primary commands run offline through native Android
+              SpeechRecognizer and TextToSpeech with unlimited session and step caps by default.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-index">02</span>
+            <h3>App Freezer &amp; RAM Booster</h3>
+            <p>
+              Freeze background apps and heavy games to stop memory drain, or tap the home
+              screen Boost pill for instant background cleanup with live free-memory feedback.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <span class="feature-index">03</span>
+            <h3>Split Pull-Down Panels</h3>
+            <p>
+              Swipe down from the left for grouped notifications with OTP redaction, or from
+              the right for quick device controls. Swipe up or tap outside any panel to dismiss.
+            </p>
+          </article>
+
+          <article class="feature-card wide">
+            <span class="feature-index">04</span>
+            <h3>Hidden Apps Vault with Forgot PIN Hint</h3>
+            <p>
+              Open your private vault with a pinch-out or two-finger swipe on the home screen.
+              Protect apps with a hashed 4-digit PIN and optional biometric unlock, plus a
+              personal PIN hint you can view anytime if you forget your code.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Voice & Safeguards Preview -->
+    <section id="voice" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Flexible Voice AI limits and safeguards.</h2>
+          <p>
+            Switch between Instant send or a safety countdown, pause hands-free listening in
+            Battery Saver while keeping manual bubble taps active, and fall back to the local
+            parser automatically whenever a network service is offline.
+          </p>
+        </div>
+
+        <div class="tabs-bar" role="tablist" aria-label="Capability examples">
+          <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="voice-cmds">
+            Voice Commands
+          </button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="limits">
+            Limits &amp; Battery Saver
+          </button>
+          <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="controls">
+            Gestures &amp; Backup
+          </button>
+        </div>
+
+        <div class="tab-panel active" id="panel-voice-cmds" role="tabpanel">
+          <div class="example-col">
+            <h4>Calling &amp; Messaging</h4>
+            <p>"Call Mom on speaker", "Send WhatsApp to Alex saying I am outside", or "Text Sarah on my way".</p>
+          </div>
+          <div class="example-col">
+            <h4>Multi-Step Chaining</h4>
+            <p>"Open YouTube and search jazz music", "Go to comments and type great video", with no default step cap.</p>
+          </div>
+          <div class="example-col">
+            <h4>Device &amp; Screen Control</h4>
+            <p>"Flashlight on", "Brightness 70", "Read my notifications", "Tap Send", "Scroll down", or "Go back".</p>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-limits" role="tabpanel">
+          <div class="example-col">
+            <h4>Command &amp; Chain Cap</h4>
+            <p>Defaults to Unlimited with optional 25 or 100 command session presets and adjustable chain step sliders.</p>
+          </div>
+          <div class="example-col">
+            <h4>Auto-Send Countdown</h4>
+            <p>Defaults to Off / Instant for speed. Turn on the 1s or 3s confirmation toggle whenever you want a safety pause.</p>
+          </div>
+          <div class="example-col">
+            <h4>On-Demand Battery Override</h4>
+            <p>Respects Battery Saver for background wake listening while letting you keep manual bubble taps working anytime.</p>
+          </div>
+        </div>
+
+        <div class="tab-panel" id="panel-controls" role="tabpanel">
+          <div class="example-col">
+            <h4>Natural Navigation</h4>
+            <p>Swipe up for the app drawer, swipe down inside the drawer to close it, and swipe top corners for split panels.</p>
+          </div>
+          <div class="example-col">
+            <h4>Visual &amp; Battery Modes</h4>
+            <p>Switch cleanly between Battery-Light mode and Rich Effects mode with custom grid size, shapes, and wallpapers.</p>
+          </div>
+          <div class="example-col">
+            <h4>JSON Backup &amp; Restore</h4>
+            <p>Export your layout, icon preferences, folders, frozen list, and Voice AI settings to a local JSON file anytime.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Permissions Disclosure -->
+    <section id="permissions" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Transparent, strictly opt-in permissions.</h2>
+          <p>
+            GridLaunch never requires DeviceAdmin or SYSTEM_ALERT_WINDOW. Every sensitive
+            Android permission stays off until you explicitly enable it inside the checklist.
+          </p>
+        </div>
+
+        <div class="permissions-list">
+          <div class="permission-row">
+            <div class="permission-name">AccessibilityService</div>
+            <p class="permission-desc">
+              Powers the draggable floating Voice AI bubble, screen button clicking, scrolling,
+              dictation typing, and optional double-tap lock or screenshot.
+            </p>
+            <div class="permission-mode">Opt-In</div>
+          </div>
+
+          <div class="permission-row">
+            <div class="permission-name">RECORD_AUDIO</div>
+            <p class="permission-desc">
+              Used only when you tap the Voice AI bubble, run the setup test, or enable
+              screen-on wake phrase listening.
+            </p>
+            <div class="permission-mode">Opt-In</div>
+          </div>
+
+          <div class="permission-row">
+            <div class="permission-name">CALL_PHONE &amp; READ_CONTACTS</div>
+            <p class="permission-desc">
+              Resolves contact names locally on your phone so voice commands can dial numbers
+              or prepare SMS and WhatsApp chats.
+            </p>
+            <div class="permission-mode">Opt-In</div>
+          </div>
+
+          <div class="permission-row">
+            <div class="permission-name">NotificationListenerService</div>
+            <p class="permission-desc">
+              Displays the grouped Notification Panel feed, home icon unread badges, and
+              spoken notification summaries with OTP verification code redaction.
+            </p>
+            <div class="permission-mode">Opt-In</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Download & Verification -->
+    <section id="download" class="section">
+      <div class="container">
+        <div class="download-box">
+          <div>
+            <h3>Download GridLaunch v2.4.0</h3>
+            <p>
+              Replace the button link below with your hosted release APK URL (for example from
+              GitHub Releases). Share the SHA-256 checksum so anyone downloading can verify
+              the file was not modified.
+            </p>
+
+            <div class="hero-actions">
+              <a
+                href="GridLaunch-v2.4.0.apk"
+                class="btn btn-primary"
+                download
+              >
+                Download APK (v2.4.0)
+              </a>
+              <a href="#changelog" class="btn btn-secondary">View Changelog</a>
+            </div>
+
+            <ol class="install-steps">
+              <li>Download the signed APK file to your Android phone.</li>
+              <li>Open the file and allow installation from your browser when prompted.</li>
+              <li>Launch GridLaunch and select it under Default Home App in Settings.</li>
+            </ol>
+          </div>
+
+          <div class="checksum-area">
+            <span class="checksum-label">APK SHA-256 Checksum</span>
+            <code class="checksum-value mono" id="sha256-value">
+              PASTE_YOUR_RELEASE_SHA256_CHECKSUM_HERE
+            </code>
+            <button type="button" class="btn btn-secondary" id="copy-sha-btn">
+              Copy Checksum
+            </button>
+            <div class="copy-feedback" id="copy-feedback" aria-live="polite"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Changelog -->
+    <section id="changelog" class="section">
+      <div class="container">
+        <div class="section-header">
+          <h2>Release changelog.</h2>
+          <p>Key updates published for GridLaunch website releases.</p>
+        </div>
+
+        <div class="changelog-list">
+          <details class="changelog-item" open>
+            <summary>
+              <span>Version 2.4.0 — Voice AI Limits, Safeguards &amp; Release Readiness</span>
+              <span class="changelog-meta mono">Current Release</span>
+            </summary>
+            <div class="changelog-body">
+              <ul>
+                <li>Added Voice AI Limits &amp; Safeguards screen with Unlimited default command and chain step caps.</li>
+                <li>Added Auto-Send countdown controls (Off / Instant, 1s, 3s) and explicit On-Demand Voice override during Battery Saver.</li>
+                <li>Improved offline-first SpeechRecognizer error handling and automatic fallback to the local command parser.</li>
+                <li>Added About &amp; Release Info with version display, SHA-256 checksum copy, official download link, and opt-in permission summary.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="changelog-item">
+            <summary>
+              <span>Version 2.3.0 — App Freezer, Phone Booster &amp; Vault Hint</span>
+              <span class="changelog-meta mono">Previous</span>
+            </summary>
+            <div class="changelog-body">
+              <ul>
+                <li>Added App &amp; Game Freezer with deep-freeze assistance and live RAM usage readout.</li>
+                <li>Added one-tap home screen Phone Booster pill for quick background cleanup.</li>
+                <li>Added Forgot PIN Hint recovery for the Hidden Apps Vault.</li>
+                <li>Improved swipe-up and backdrop-tap dismissal for notification and control panels plus tabbed Launcher Settings.</li>
+              </ul>
+            </div>
+          </details>
+
+          <details class="changelog-item">
+            <summary>
+              <span>Version 2.2.0 — Floating Voice Bubble &amp; Split Panels</span>
+              <span class="changelog-meta mono">Archive</span>
+            </summary>
+            <div class="changelog-body">
+              <ul>
+                <li>Introduced draggable Accessibility floating Voice AI bubble with adjustable size, opacity, and idle auto-fade.</li>
+                <li>Added left/right split Notification and Control Panels with customizable tile ordering.</li>
+                <li>Added local JSON backup and restore for themes, grids, folders, and hidden vault lists.</li>
+              </ul>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>&copy; 2026 Teelee Interactives · GridLaunch</span>
+      <div class="footer-links">
+        <a href="#features">Features</a>
+        <a href="#permissions">Privacy &amp; Permissions</a>
+        <a href="#download">Download</a>
+        <a href="#changelog">Changelog</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Interactive capability tabs
+    const tabButtons = document.querySelectorAll(".tab-btn");
+    const tabPanels = document.querySelectorAll(".tab-panel");
+
+    tabButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.getAttribute("data-tab");
+        tabButtons.forEach((b) => {
+          const isActive = b === btn;
+          b.classList.toggle("active", isActive);
+          b.setAttribute("aria-selected", String(isActive));
+        });
+        tabPanels.forEach((panel) => {
+          panel.classList.toggle("active", panel.id === `panel-${target}`);
+        });
+      });
+    });
+
+    // Copy SHA-256 checksum
+    const copyBtn = document.getElementById("copy-sha-btn");
+    const shaValue = document.getElementById("sha256-value");
+    const feedback = document.getElementById("copy-feedback");
+
+    copyBtn.addEventListener("click", async () => {
+      const text = shaValue.textContent.trim();
+      try {
+        await navigator.clipboard.writeText(text);
+        feedback.textContent = "Checksum copied to clipboard.";
+      } catch {
+        const temp = document.createElement("textarea");
+        temp.value = text;
+        document.body.appendChild(temp);
+        temp.select();
+        document.execCommand("copy");
+        document.body.removeChild(temp);
+        feedback.textContent = "Checksum copied to clipboard.";
+      }
+      setTimeout(() => {
+        feedback.textContent = "";
+      }, 2600);
+    });
+  </script>
+</body>
+</html>

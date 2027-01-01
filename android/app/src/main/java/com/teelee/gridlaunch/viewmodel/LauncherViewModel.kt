@@ -64,7 +64,8 @@ enum class ActiveOverlay {
     ABOUT,
     HOME_MENU,
     VOICE_ONBOARDING,
-    VOICE_SETUP
+    VOICE_SETUP,
+    VOICE_LIMITS
 }
 
 enum class PendingPermissionPrompt {
@@ -822,8 +823,8 @@ class LauncherViewModel(
         viewModelScope.launch {
             preferencesStore.setPerformanceProfile(lowEnd)
             showToast(
-                if (lowEnd) "Low-End profile active (optimized for Nokia 2.4 / 3 GB RAM)"
-                else "High-End profile active (full animations & glass effects)"
+                if (lowEnd) "Fast & Battery-Light mode active"
+                else "Rich Visual Effects mode active"
             )
         }
     }
@@ -996,6 +997,10 @@ class LauncherViewModel(
             put("voiceBubbleSizeDp", s.voiceBubbleSizeDp)
             put("voiceBubbleAutoFade", s.voiceBubbleAutoFade)
             put("voiceConfirmBeforeSend", s.voiceConfirmBeforeSend)
+            put("voiceCommandSessionCap", s.voiceCommandSessionCap)
+            put("voiceChainStepCap", s.voiceChainStepCap)
+            put("voiceAutoSendSeconds", s.voiceAutoSendSeconds)
+            put("voiceAllowOnDemandInBatterySaver", s.voiceAllowOnDemandInBatterySaver)
         }
         return BackupManager.buildHeader(config)
     }
@@ -1117,6 +1122,11 @@ class LauncherViewModel(
         setOverlay(ActiveOverlay.VOICE_SETUP)
     }
 
+    fun openVoiceLimitsScreen() {
+        syncSystemStates()
+        setOverlay(ActiveOverlay.VOICE_LIMITS)
+    }
+
     fun setVoiceActivationMode(mode: String) {
         viewModelScope.launch {
             preferencesStore.setVoiceActivationMode(mode)
@@ -1182,6 +1192,35 @@ class LauncherViewModel(
     fun setVoiceConfirmBeforeSend(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore.setVoiceConfirmBeforeSend(enabled)
+        }
+    }
+
+    fun setVoiceCommandSessionCap(cap: Int) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceCommandSessionCap(cap)
+        }
+    }
+
+    fun setVoiceChainStepCap(cap: Int) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceChainStepCap(cap)
+        }
+    }
+
+    fun setVoiceAutoSendSeconds(seconds: Int) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceAutoSendSeconds(seconds)
+            if (seconds > 0 && !_uiState.value.settings.voiceConfirmBeforeSend) {
+                preferencesStore.setVoiceConfirmBeforeSend(true)
+            } else if (seconds == 0 && _uiState.value.settings.voiceConfirmBeforeSend) {
+                preferencesStore.setVoiceConfirmBeforeSend(false)
+            }
+        }
+    }
+
+    fun setVoiceAllowOnDemandInBatterySaver(allow: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setVoiceAllowOnDemandInBatterySaver(allow)
         }
     }
 

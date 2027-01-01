@@ -4,7 +4,7 @@ import kotlin.math.min
 
 /**
  * Lightweight fuzzy string matcher (normalization + Levenshtein edit distance)
- * with tiny allocations tailored for 3 GB RAM devices.
+ * designed for fast offline app, contact, and UI matching.
  */
 object FuzzyStringMatcher {
 
@@ -54,21 +54,22 @@ object FuzzyStringMatcher {
 
         if (c.contains(q) || cCompact.contains(qCompact)) return 18
 
-        // Check fuzzy edit distance against full candidate or individual tokens
-        val maxThreshold = (qCompact.length / 3).coerceIn(1, 3)
+        // Generous fuzzy edit distance against full candidate or individual tokens
+        val fullThreshold = (qCompact.length / 2).coerceIn(1, 5)
         val fullDist = levenshtein(qCompact, cCompact)
-        if (fullDist <= maxThreshold) {
+        if (fullDist <= fullThreshold) {
             return 25 + fullDist
         }
 
+        val tokenThreshold = (qCompact.length / 3).coerceIn(1, 4)
         val bestTokenDist = cTokens.minOfOrNull { tok ->
-            if (kotlin.math.abs(tok.length - qCompact.length) <= maxThreshold) {
+            if (kotlin.math.abs(tok.length - qCompact.length) <= tokenThreshold) {
                 levenshtein(qCompact, tok)
             } else {
                 99
             }
         } ?: 99
-        if (bestTokenDist <= maxThreshold) {
+        if (bestTokenDist <= tokenThreshold) {
             return 30 + bestTokenDist
         }
         return null

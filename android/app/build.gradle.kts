@@ -11,12 +11,15 @@ android {
 
     defaultConfig {
         applicationId = "com.teelee.gridlaunch"
-        // Covers Android 10 (API 29), Android 11 (API 30), and Android 12+ (API 31+)
-        // Verified target profile: Nokia 2.4 (3 GB RAM, Helio P22, 720x1600 HD+)
+        // Supports Android 10 (API 29) through Android 15 (API 35)
         minSdk = 29
         targetSdk = 35
         versionCode = System.getenv("GRIDLAUNCH_VERSION_CODE")?.toIntOrNull() ?: 6
         versionName = "2.4.0"
+        val apkSha256 = (System.getenv("GRIDLAUNCH_APK_SHA256") ?: "").replace("\"", "")
+        val websiteUrl = (System.getenv("GRIDLAUNCH_WEBSITE_URL") ?: "https://teeleeinteractives.com/gridlaunch").replace("\"", "")
+        buildConfigField("String", "APK_SHA256", "\"$apkSha256\"")
+        buildConfigField("String", "OFFICIAL_WEBSITE_URL", "\"$websiteUrl\"")
     }
 
     signingConfigs {

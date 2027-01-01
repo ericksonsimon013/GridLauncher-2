@@ -7,8 +7,8 @@ import com.teelee.gridlaunch.os.DirectBootHelper
 import com.teelee.gridlaunch.widgets.IconBitmapCache
 
 /**
- * Responds cooperatively to Android's Low Memory Killer signals on 3 GB RAM
- * devices (such as Nokia 2.4) by trimming bounded icon caches when backgrounded.
+ * Responds cooperatively to Android's Low Memory Killer signals by
+ * trimming bounded icon caches when backgrounded.
  */
 class GridLaunchApp : Application() {
 
